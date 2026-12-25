@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QPushButton, QComboBox, QTreeWidget, QTreeWidgetItem,
     QMessageBox, QGroupBox,
 )
-from PySide6.QtCore import Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QCloseEvent
 from shiboken6 import isValid as is_widget_valid
 
@@ -31,7 +31,9 @@ from bmlibrarian.gui.qt.qt_document_card_factory import (
     stop_qthread,
 )
 from bmlibrarian.gui.qt.resources.constants import PDFOperationSettings
+from bmlibrarian.config import get_agent_config
 from bmlibrarian.agents.paper_weight import (
+    PaperWeightAssessmentAgent,
     search_documents,
     semantic_search_documents,
     get_recent_assessments,
@@ -225,17 +227,32 @@ class SearchTab(QWidget):
         self.recent_combo.addItem("-- Select recent assessment --", None)
 
         try:
-            recent = get_recent_assessments()
+            # The version and study types the agent's cache lookup uses, so
+            # the list labels the assessments it would not serve
+            recent = get_recent_assessments(
+                current_version=PaperWeightAssessmentAgent.VERSION,
+                study_types=get_agent_config('paper_weight_assessment').get(
+                    'study_type_hierarchy'
+                ),
+            )
         except Exception as e:
-            logger.error(f"Could not load recent assessments: {e}")
+            logger.error(f"Could not load recent assessments: {e}", exc_info=True)
             # Non-modal: this runs at startup and after every selection.
             self.recent_combo.setItemText(0, "-- Could not load recent assessments (see log) --")
             return
         for item in recent:
+            reason = item['reassess_reason']
             display_text = format_recent_assessment_display(
-                item['title'], item['final_weight']
+                item['title'], item['final_weight'],
+                needs_reassessment=reason is not None,
             )
             self.recent_combo.addItem(display_text, item['document_id'])
+            if reason:
+                self.recent_combo.setItemData(
+                    self.recent_combo.count() - 1,
+                    f"Assess Paper Weight will assess this paper again: {reason}.",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
 
     def _on_recent_selection_changed(self, index: int) -> None:
         """Handle selection change in recent assessments dropdown."""

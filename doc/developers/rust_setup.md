@@ -170,3 +170,12 @@ integration job against a real PG18.
 `bml setup` enables autostart by default and the login entry records the
 running executable's path. Run it from an installed `bml`, not `cargo run`
 (whose binary lives in `target/`); with `cargo run` pass `--skip autostart`.
+
+There is one login entry per user. The step replaces an entry for the same
+configuration folder (a moved `bml`; folders are compared after resolving
+symlinks, `..` and letter case), but when the entry names another folder, or
+its folder cannot be read (`LoginEntry::Unreadable`), it changes nothing and
+ends with a warning that names the command that moves the entry
+(`enable_unless_taken`, `left_alone_warning`, #451): a trial `bml
+--config-dir ~/bml-try setup` must not turn off start at login for the real
+library. `bml server autostart enable` still replaces the entry.

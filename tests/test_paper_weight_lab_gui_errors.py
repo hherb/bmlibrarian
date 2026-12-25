@@ -52,6 +52,39 @@ def test_recent_assessments_error_marks_combo_without_dialog(app: "QApplication"
     assert not box.method_calls
 
 
+def test_recent_assessment_the_cache_will_not_serve_is_labelled(app: "QApplication") -> None:
+    """A placeholder assessment shows a label and the reason, not its weight (#414)."""
+    from PySide6.QtCore import Qt
+    from bmlibrarian.agents.paper_weight import PaperWeightAssessmentAgent
+    from bmlibrarian.lab.paper_weight_lab.tabs.search_tab import SearchTab
+    recent = [
+        {'document_id': 1, 'title': 'Failed', 'final_weight': 5.0,
+         'reassess_reason': 'a row marks a failed assessment'},
+        {'document_id': 2, 'title': 'Good', 'final_weight': 7.5,
+         'reassess_reason': None},
+    ]
+    hierarchy = {'registry_study': 6.0}
+    with patch(f'{PKG}.tabs.search_tab.get_recent_assessments', return_value=recent) as get, \
+            patch(f'{PKG}.tabs.search_tab.get_agent_config',
+                  return_value={'study_type_hierarchy': hierarchy}) as config:
+        tab = SearchTab()
+
+    # The version and study types the agent's cache lookup uses
+    assert get.call_args.kwargs['current_version'] == PaperWeightAssessmentAgent.VERSION
+    config.assert_called_once_with('paper_weight_assessment')
+    assert get.call_args.kwargs['study_types'] is hierarchy
+    combo = tab.recent_combo
+    assert combo.itemText(1) == '[needs re-assessment] Failed'
+    tooltip = combo.itemData(1, Qt.ItemDataRole.ToolTipRole)
+    assert 'a row marks a failed assessment' in tooltip
+    # Selecting only opens the paper; the button runs the assessment
+    assert 'Assess Paper Weight' in tooltip
+    assert combo.itemText(2) == '[7.5] Good'
+    assert combo.itemData(2, Qt.ItemDataRole.ToolTipRole) is None
+    # Selecting either still opens the paper
+    assert [combo.itemData(i) for i in (1, 2)] == [1, 2]
+
+
 @pytest.mark.parametrize('search_type, func', [
     ('keyword', 'search_documents'),
     ('semantic', 'semantic_search_documents'),

@@ -10,6 +10,9 @@ on:
       - "rust/**"
       - ".github/workflows/rust.yml"
 
+permissions:
+  contents: read
+
 defaults:
   run:
     working-directory: rust
@@ -22,7 +25,7 @@ jobs:
         os: [macos-15, macos-15-intel, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -31,7 +34,7 @@ jobs:
   integration-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install PostgreSQL 18 and pgvector (PGDG)
         run: |
           sudo apt-get install -y postgresql-common
@@ -44,7 +47,7 @@ jobs:
   integration-macos:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install PostgreSQL 18 and pgvector (Homebrew)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"

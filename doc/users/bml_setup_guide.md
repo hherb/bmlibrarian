@@ -12,7 +12,7 @@ where it stopped.
 | Hardware check | Warns if the computer has less than 16 GB of memory, too little free disk space for the downloads, or a disk whose free space it cannot read. It never stops setup, and the summary repeats its warnings. When Ollama runs on another computer, its disk is not checked. |
 | Database | Sets up the PostgreSQL database BMLibrarian stores its literature in (see "Choosing a database" below). |
 | Library | Creates your library folder (see "Your library folder" below) and brings the database's tables up to date. Safe to repeat; it only adds what is missing. |
-| Start at login | Starts the private database automatically when you log in. |
+| Start at login | Starts the private database automatically when you log in. If start at login is already set up for another BMLibrarian folder (you ran setup for a different `--config-dir`), or setup cannot read which folder it is for, setup leaves it as it is and the summary gives the command that moves it. |
 | Ollama | Installs or starts Ollama, the program that runs the AI models on your computer. An Ollama you installed yourself (also with Homebrew) is used rather than installed again; if it is a command rather than an app, setup tells you how to start it. |
 | Language models | Downloads the two approved models: `gpt-oss:20b` (about 14 GB) and `medgemma4B_it_q8:latest` (about 5 GB). Other models are never substituted. |
 | Embedding model | Downloads the search model (about 1.2 GB) into `models/` inside the BMLibrarian folder and checks it is intact. |

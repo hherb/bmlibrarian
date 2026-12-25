@@ -286,6 +286,13 @@ class TestFormatRecentAssessmentDisplay:
         result = format_recent_assessment_display(None, 5.0)
         assert "No title" in result
 
+    def test_needs_reassessment_hides_the_stored_weight(self):
+        """A placeholder weight is not shown as if it were real (#414)."""
+        result = format_recent_assessment_display(
+            "Test Paper", 5.0, needs_reassessment=True
+        )
+        assert result == "[needs re-assessment] Test Paper"
+
 
 class TestValidateWeightsSum:
     """Tests for validate_weights_sum function."""

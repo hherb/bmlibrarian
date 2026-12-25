@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use bml_db::library::{ensure_library, resolve_library, Library, DATABASE_DIR_NAME};
+use bml_pgserver::autostart::LoginEntry;
 use bml_pgserver::envfile::{read_conn_info, ADMIN_ENV_FILE_NAME, APP_ENV_FILE_NAME};
 use bml_pgserver::error::PgServerError;
 use bml_pgserver::external::{adopt, load_external_state, ExternalRequest};
@@ -47,7 +48,7 @@ pub(crate) fn run(
         StepId::Hardware => hardware(plan, http, report),
         StepId::Database => database(plan, report),
         StepId::Library => library(plan),
-        StepId::Autostart => autostart(plan),
+        StepId::Autostart => autostart(plan, report),
         StepId::Ollama => ensure_ollama(http, &plan.ollama_host, &plan.config_dir, report),
         StepId::Models => models(plan, http, report),
         StepId::EmbeddingModel => embedding_model(plan, report),
@@ -436,8 +437,62 @@ fn library(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
     }
 }
 
-/// Register the private server to start at login (skipped for an existing server).
-fn autostart(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
+/// Whether `a` and `b` name one folder, also when spelled differently (a
+/// symlink, `..`, another letter case).
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The warning when the login entry `entry` is not the one of the
+/// configuration folder `dir`: it is for another folder, or its folder
+/// cannot be read. Setup leaves such an entry alone (#451).
+fn left_alone_warning(entry: &LoginEntry, dir: &Path) -> Option<String> {
+    let found = match entry {
+        LoginEntry::Absent => return None,
+        LoginEntry::For(entry_dir) if same_folder(entry_dir, dir) => return None,
+        LoginEntry::For(entry_dir) => format!(
+            "Start at login is already set up for the configuration folder {}, so it was left as it is: the database of {} will not start at login.",
+            entry_dir.display(),
+            dir.display()
+        ),
+        LoginEntry::Unreadable => format!(
+            "Start at login is already set up, but not in the form bml writes it, so its configuration folder could not be read and it was left as it is: the database of {} may not start at login.",
+            dir.display()
+        ),
+    };
+    Some(format!(
+        "{found} To move start at login to this folder, run `bml --config-dir \"{}\" server autostart enable`.",
+        dir.display()
+    ))
+}
+
+/// Run `enable` for the configuration folder `dir`, unless the login entry
+/// `entry` is not this folder's: then warn and change nothing.
+fn enable_unless_taken(
+    entry: &LoginEntry,
+    dir: &Path,
+    report: &mut dyn FnMut(StepEvent),
+    enable: impl FnOnce() -> Result<(), PgServerError>,
+) -> Result<StepOutcome, SetupError> {
+    if let Some(warning) = left_alone_warning(entry, dir) {
+        return Ok(report_warnings(
+            StepId::Autostart,
+            vec![warning],
+            StepOutcome::AlreadyPresent,
+            report,
+        ));
+    }
+    enable()?;
+    Ok(StepOutcome::Installed)
+}
+
+/// Register the private server to start at login (skipped for an existing
+/// server, and left alone with a warning when the login entry is another
+/// configuration folder's or cannot be read).
+fn autostart(
+    plan: &SetupPlan,
+    report: &mut dyn FnMut(StepEvent),
+) -> Result<StepOutcome, SetupError> {
     let dir = &plan.config_dir;
     let existing_server = matches!(plan.database, Some(DatabasePlan::Existing(_)))
         // No plan, or the bundled plan, resumes whatever was saved.
@@ -460,8 +515,10 @@ fn autostart(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
     if bml_pgserver::autostart::is_enabled(&exe, dir)? {
         return Ok(StepOutcome::AlreadyPresent);
     }
-    bml_pgserver::autostart::enable(&exe, dir)?;
-    Ok(StepOutcome::Installed)
+    let entry = bml_pgserver::autostart::login_entry()?;
+    enable_unless_taken(&entry, dir, report, || {
+        bml_pgserver::autostart::enable(&exe, dir)
+    })
 }
 
 /// The program login entries run: [`SetupPlan::login_program`], else this one.
@@ -881,12 +938,86 @@ mod tests {
     #[test]
     fn autostart_without_private_database_fails_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let outcome = autostart(&plan(dir.path())).unwrap();
+        let outcome = autostart(&plan(dir.path()), &mut |_| {}).unwrap();
         assert!(
             matches!(&outcome, StepOutcome::Failed(m) if m.contains("Database step")),
             "{outcome:?}"
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn login_entry_of_another_config_folder_is_warned_about_not_replaced() {
+        let (mine, other) = (
+            Path::new("/home/u/bml-try"),
+            Path::new("/home/u/.bmlibrarian"),
+        );
+        // Whether `enable` ran, the outcome, and the warnings reported.
+        let run = |entry: LoginEntry| {
+            let (mut enabled, mut warnings) = (false, Vec::new());
+            let outcome = enable_unless_taken(
+                &entry,
+                mine,
+                &mut |event| {
+                    if let StepEvent::Warning { step, message } = event {
+                        assert_eq!(step, StepId::Autostart);
+                        warnings.push(message);
+                    }
+                },
+                || {
+                    enabled = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (enabled, outcome, warnings)
+        };
+
+        let (enabled, outcome, warnings) = run(LoginEntry::For(other.into()));
+        assert!(!enabled);
+        assert_eq!(outcome, StepOutcome::Warnings(warnings.clone()));
+        let [warning] = warnings.as_slice() else {
+            panic!("{warnings:?}")
+        };
+        assert!(warning.contains("/home/u/.bmlibrarian"), "{warning}");
+        assert!(
+            warning.contains("--config-dir \"/home/u/bml-try\" server autostart enable"),
+            "{warning}"
+        );
+
+        // An entry bml cannot read may be another folder's too.
+        let (enabled, outcome, warnings) = run(LoginEntry::Unreadable);
+        assert!(!enabled);
+        assert_eq!(outcome, StepOutcome::Warnings(warnings.clone()));
+        assert!(warnings[0].contains("could not be read"), "{warnings:?}");
+
+        // This folder's own entry (say, with an old program path) and no
+        // entry are both set up as before.
+        for entry in [
+            LoginEntry::For("/home/u/bml-try/".into()),
+            LoginEntry::Absent,
+        ] {
+            let (enabled, outcome, warnings) = run(entry);
+            assert!(enabled);
+            assert_eq!(outcome, StepOutcome::Installed);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn same_folder_spelled_another_way_is_not_another_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let spelled = dir.path().join("sub").join("..");
+        assert_ne!(spelled, dir.path());
+        assert_eq!(
+            left_alone_warning(&LoginEntry::For(spelled), dir.path()),
+            None
+        );
+        // A folder that is gone cannot be resolved: still another folder.
+        assert!(
+            left_alone_warning(&LoginEntry::For(dir.path().join("gone")), dir.path()).is_some()
+        );
     }
 
     #[test]
@@ -1060,7 +1191,7 @@ mod tests {
             },
         )
         .unwrap();
-        let outcome = autostart(&bundled(dir.path())).unwrap();
+        let outcome = autostart(&bundled(dir.path()), &mut |_| {}).unwrap();
         assert!(
             matches!(outcome, StepOutcome::Skipped { .. }),
             "{outcome:?}"

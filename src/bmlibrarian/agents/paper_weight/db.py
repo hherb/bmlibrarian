@@ -746,16 +746,29 @@ def search_documents(
         raise
 
 
-def get_recent_assessments(limit: int = RECENT_ASSESSMENTS_LIMIT) -> List[Dict]:
+def get_recent_assessments(
+    limit: int = RECENT_ASSESSMENTS_LIMIT,
+    current_version: Optional[str] = None,
+    study_types: Optional[Iterable[str]] = None,
+) -> List[Dict]:
     """
     Get recently assessed documents.
 
     Args:
         limit: Maximum number of results to return
+        current_version: The assessor version in use; an assessment of
+            another version gets a ``reassess_reason``, or is left out when
+            the paper also has one of this version, which the cache serves
+            (default: not checked)
+        study_types: Study types of the configured hierarchy, as for
+            ``get_cached_assessment``
 
     Returns:
         List of dictionaries with assessment info and document metadata
-        (``pmid`` is ``None`` for non-PubMed documents)
+        (``pmid`` is ``None`` for non-PubMed documents). ``reassess_reason``
+        says why ``get_cached_assessment`` would not serve the assessment, so
+        that its ``final_weight`` is not a result to show (see
+        ``failure_placeholder_reason``); ``None`` when it would.
 
     Raises:
         Exception: Database errors are logged and re-raised, so callers can
@@ -773,7 +786,13 @@ def get_recent_assessments(limit: int = RECENT_ASSESSMENTS_LIMIT) -> List[Dict]:
                         d.doi,
                         a.final_weight,
                         a.assessed_at,
-                        a.assessor_version
+                        a.assessor_version,
+                        (SELECT COALESCE(jsonb_agg(jsonb_build_array(
+                                    ad.dimension, ad.component, ad.extracted_value,
+                                    ad.score_contribution, ad.evidence_text, ad.reasoning
+                                ) ORDER BY ad.detail_id), '[]'::jsonb)
+                         FROM paper_weights.assessment_details ad
+                         WHERE ad.assessment_id = a.assessment_id) AS details
                     FROM paper_weights.assessments a
                     JOIN public.document d ON a.document_id = d.id
                     ORDER BY a.assessed_at DESC
@@ -781,6 +800,9 @@ def get_recent_assessments(limit: int = RECENT_ASSESSMENTS_LIMIT) -> List[Dict]:
                 """, (pubmed_source_id(db_manager), limit))
 
                 rows = cur.fetchall()
+                # Papers the current version has assessed: their older rows
+                # are history, not assessments waiting to be re-run
+                current = {row[0] for row in rows if row[6] == current_version}
                 return [
                     {
                         'document_id': row[0],
@@ -789,9 +811,15 @@ def get_recent_assessments(limit: int = RECENT_ASSESSMENTS_LIMIT) -> List[Dict]:
                         'doi': row[3],
                         'final_weight': row[4],
                         'assessed_at': row[5],
-                        'version': row[6]
+                        'version': row[6],
+                        'reassess_reason': (
+                            f"it was assessed by version {row[6]}, not {current_version}"
+                            if current_version and row[6] != current_version
+                            else failure_placeholder_reason(row[7], study_types)
+                        ),
                     }
                     for row in rows
+                    if row[6] == current_version or row[0] not in current
                 ]
 
     except Exception as e:
