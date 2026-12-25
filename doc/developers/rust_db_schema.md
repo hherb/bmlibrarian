@@ -26,19 +26,23 @@ plan: `docs/superpowers/plans/2026-11-13-bml-db-schema.md`.
   changed anything. A path that is a file is `NotAFolder`.
 - External disks are not handled yet (spec, Goal B follow-up).
 
-## `migrate(db: &mut dyn bmlib::db::Db) -> Result<usize, DbError>`
+## `migrate(db: &mut dyn bmlib::db::Db) -> Result<usize, MigrateError>`
 
-1. Takes the session advisory lock `MIGRATION_LOCK_KEY`. Two concurrent
-   `CREATE TABLE IF NOT EXISTS` on one database collide in the catalog
-   (`pg_class_relname_nsp_index`), so without it two setups at once fail
-   (`concurrent_migrations_both_succeed` fails without the lock).
+1. Takes the session advisory lock `MIGRATION_LOCK_KEY`, trying for up to
+   2 minutes (`LOCK_WAIT`; `migrate_within` takes another limit), then
+   `MigrateError::Locked`, so a hung setup cannot hold others for good. Two
+   concurrent `CREATE TABLE IF NOT EXISTS` on one database collide in the
+   catalog (`pg_class_relname_nsp_index`), so without the lock two setups at
+   once fail (`concurrent_migrations_both_succeed`).
 2. Runs `bmlib::publications::schema::ensure_schema` **every time**, not as a
    migration, so columns a newer bmlib adds (`ADDED_COLUMNS`) appear after a
    bmlib bump.
 3. Runs `migrations()` with bmlib's `run_migrations`, which records versions
    in `schema_version` and runs each migration in one transaction.
-4. Releases the lock, also on error. Returns the number of BMLibrarian
-   migrations applied.
+4. Releases the lock, also on error. Returns the number of changes: the
+   BMLibrarian migrations applied plus the bmlib columns step 2 added to
+   tables already there, so setup reports "already in place" only when
+   nothing changed.
 
 Migrations are Rust closures that run one statement per `execute` call.
 bmlib's SQL splitter knows no `$$` blocks, and choices such as BM25 or tsvector
@@ -50,8 +54,9 @@ tables it creates are its own, and no GRANTs are needed. This holds because
 bml always creates the database itself (`CREATE DATABASE … OWNER bml_app`):
 `adopt` refuses an existing server that already has a `bmlibrarian`
 database or `bml_app` role (`NameTaken`). A database whose owner was changed
-by hand afterwards makes the Library step fail with "permission denied for
-schema public".
+by hand afterwards makes `migrate` fail with "permission denied for schema
+public"; `MigrateError::NotOwner` then names the owner and gives the `ALTER
+DATABASE … OWNER TO` that puts it right.
 
 ## Migration 1: `library_tables`
 

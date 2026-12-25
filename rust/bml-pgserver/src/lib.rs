@@ -13,6 +13,7 @@ pub mod envfile;
 pub mod error;
 pub mod external;
 pub mod init;
+pub mod login_program;
 pub mod port;
 pub mod schedule;
 pub mod state;

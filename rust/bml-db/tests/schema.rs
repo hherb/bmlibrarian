@@ -5,14 +5,15 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use bml_db::{
-    lexical_index, migrate, migrations, LexicalIndex, CHUNK_EMBEDDINGS_HNSW_INDEX,
-    MIGRATION_LOCK_KEY,
+    lexical_index, migrate, migrate_within, migrations, LexicalIndex, MigrateError,
+    CHUNK_EMBEDDINGS_HNSW_INDEX, MIGRATION_LOCK_KEY,
 };
 use bml_pgserver::control::stop;
-use bml_pgserver::envfile::{read_conn_info, APP_ENV_FILE_NAME};
-use bml_pgserver::init::{connect, init, InitRequest, APP_ROLE};
+use bml_pgserver::envfile::{read_conn_info, ADMIN_ENV_FILE_NAME, APP_ENV_FILE_NAME};
+use bml_pgserver::init::{connect, init, InitRequest, APP_ROLE, DATABASE};
 use bml_pgserver::state::load_state;
 use bmlib::embed::EMBEDDING_DIM;
 use postgres::Client;
@@ -182,6 +183,8 @@ fn migrate_restores_a_dropped_bmlib_column() {
     migrate(&mut c).unwrap();
     c.batch_execute("ALTER TABLE publications DROP COLUMN pmcid")
         .unwrap();
+    // The restored column counts as a change, once.
+    assert_eq!(migrate(&mut c).unwrap(), 1);
     assert_eq!(migrate(&mut c).unwrap(), 0);
     let n: i64 = c
         .query_one(
@@ -209,6 +212,63 @@ fn concurrent_migrations_both_succeed() {
         migrations().len(),
         "{ra:?} {rb:?}"
     );
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_held_migration_lock_ends_the_wait_with_a_plain_message() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s) = server(tmp.path()) else { return };
+    let (mut holder, mut c) = (app(&s), app(&s));
+    holder
+        .execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK_KEY])
+        .unwrap();
+    let e = migrate_within(&mut c, Duration::from_millis(300)).unwrap_err();
+    assert!(matches!(e, MigrateError::Locked { .. }), "{e}");
+    assert!(e.to_string().contains("Another BMLibrarian"), "{e}");
+    // Nothing was created without the lock.
+    let untouched: bool = c
+        .query_one("SELECT to_regclass('publications') IS NULL", &[])
+        .unwrap()
+        .get(0);
+    assert!(untouched);
+    // Released while waiting: the waiter goes on.
+    let waiter = std::thread::spawn(move || migrate(&mut c).map_err(|e| e.to_string()));
+    std::thread::sleep(Duration::from_millis(300));
+    holder
+        .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK_KEY])
+        .unwrap();
+    assert_eq!(waiter.join().unwrap().unwrap(), migrations().len());
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_database_owned_by_another_role_is_named_in_the_error() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s) = server(tmp.path()) else { return };
+    let mut admin = connect(
+        &read_conn_info(&s.0.join(ADMIN_ENV_FILE_NAME))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let owner: String = admin
+        .query_one("SELECT current_user::text", &[])
+        .unwrap()
+        .get(0);
+    admin
+        .batch_execute(&format!("ALTER DATABASE {DATABASE} OWNER TO {owner}"))
+        .unwrap();
+    let e = migrate(&mut app(&s)).unwrap_err();
+    assert!(matches!(e, MigrateError::NotOwner { .. }), "{e}");
+    let text = e.to_string();
+    assert!(text.contains(&owner) && text.contains(APP_ROLE), "{text}");
+    // The statement the message gives is the cure.
+    let cure = text.split('`').nth(1).unwrap();
+    admin.batch_execute(cure).unwrap();
+    assert_eq!(migrate(&mut app(&s)).unwrap(), migrations().len());
 }
 
 #[test]

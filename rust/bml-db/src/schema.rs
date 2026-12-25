@@ -8,13 +8,22 @@
 //! blocks) is never involved, and choices such as BM25 or tsvector are plain
 //! Rust.
 
+use std::time::{Duration, Instant};
+
 use bmlib::db::{execute, fetch_one, run_migrations, Db, DbError, Migration, Value};
 use bmlib::embed::EMBEDDING_DIM;
-use bmlib::publications::schema::ensure_schema;
+use bmlib::publications::schema::{ensure_schema, existing_columns, ADDED_COLUMNS};
 
 /// Session advisory lock key held while migrating, so two setups never apply
 /// the same migration at once (an arbitrary constant owned by BMLibrarian).
 pub const MIGRATION_LOCK_KEY: i64 = 0x424D_4C5F_4442; // "BML_DB"
+
+/// How long [`migrate`] waits for another session's migration before it gives
+/// up; a hung setup would otherwise hold every other one for good.
+const LOCK_WAIT: Duration = Duration::from_secs(120);
+
+/// The wait between tries for the lock.
+const LOCK_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 /// Per-paper full-text state: which form is held, or why only the abstract.
 pub const PUBLICATION_FULLTEXT: &str = "publication_fulltext";
@@ -208,30 +217,130 @@ pub fn migrations() -> Vec<Migration> {
     ]
 }
 
-/// Bring the database up to date (see the module docs); returns how many of
-/// BMLibrarian's migrations were applied. Holds [`MIGRATION_LOCK_KEY`] while
+/// Why [`migrate`] could not finish; each message says what to do.
+#[derive(Debug, thiserror::Error)]
+pub enum MigrateError {
+    /// Another session kept [`MIGRATION_LOCK_KEY`] for the whole wait.
+    #[error("Another BMLibrarian program has been updating this database for {} seconds or more. Wait for it to finish, or quit it, then try again", .waited.as_secs())]
+    Locked {
+        /// How long this one waited.
+        waited: Duration,
+    },
+    /// The database failed, and it no longer belongs to the role bml uses.
+    #[error("{source}. The database {database} belongs to {owner}, but it must belong to {role}: as {owner} or a superuser, run `ALTER DATABASE \"{database}\" OWNER TO \"{role}\"`, then try again")]
+    NotOwner {
+        /// The database.
+        database: String,
+        /// The role that owns it.
+        owner: String,
+        /// The role bml connects as.
+        role: String,
+        /// What failed.
+        source: DbError,
+    },
+    /// The database failed.
+    #[error("{0}. Try again; finished updates are kept")]
+    Db(#[from] DbError),
+}
+
+/// Take [`MIGRATION_LOCK_KEY`] for this session, waiting at most `wait`.
+fn lock(db: &mut dyn Db, wait: Duration) -> Result<(), MigrateError> {
+    let started = Instant::now();
+    loop {
+        let got = fetch_one(
+            db,
+            "SELECT 1 AS got WHERE pg_try_advisory_lock(?)",
+            &[Value::Int(MIGRATION_LOCK_KEY)],
+        )?;
+        if got.is_some() {
+            return Ok(());
+        }
+        let waited = started.elapsed();
+        if waited >= wait {
+            return Err(MigrateError::Locked { waited });
+        }
+        std::thread::sleep(LOCK_RETRY_DELAY.min(wait - waited));
+    }
+}
+
+/// How many of bmlib's later columns existing tables lack, which
+/// `ensure_schema` is about to add (a table not there yet is created whole).
+fn missing_bmlib_columns(db: &mut dyn Db) -> Result<usize, DbError> {
+    let mut missing = 0;
+    for (table, name, _) in ADDED_COLUMNS {
+        let present = existing_columns(db, table)?;
+        if !present.is_empty() && !present.iter().any(|c| c == name) {
+            missing += 1;
+        }
+    }
+    Ok(missing)
+}
+
+/// The error to report for `source`: [`MigrateError::NotOwner`] when the
+/// database belongs to a role this session is not a member of (then "try
+/// again" cannot help), else [`MigrateError::Db`].
+fn explain(db: &mut dyn Db, source: DbError) -> MigrateError {
+    let foreign = fetch_one(
+        db,
+        "SELECT datname::text AS database, pg_get_userbyid(datdba)::text AS owner, \
+         current_user::text AS role FROM pg_database \
+         WHERE datname = current_database() AND NOT pg_has_role(datdba, 'USAGE')",
+        &[],
+    );
+    // The first failure is the one to report, whatever this query says.
+    let Ok(Some(row)) = foreign else {
+        return MigrateError::Db(source);
+    };
+    match (
+        row.get_str("database"),
+        row.get_str("owner"),
+        row.get_str("role"),
+    ) {
+        (Ok(database), Ok(owner), Ok(role)) => MigrateError::NotOwner {
+            database: database.to_owned(),
+            owner: owner.to_owned(),
+            role: role.to_owned(),
+            source,
+        },
+        _ => MigrateError::Db(source),
+    }
+}
+
+/// Bring the database up to date (see the module docs); returns how many
+/// changes that took: BMLibrarian's migrations applied, plus columns a newer
+/// bmlib added to tables already there. Holds [`MIGRATION_LOCK_KEY`] while
 /// it runs, and releases it even when a migration fails.
 ///
 /// # Errors
 ///
-/// Whatever the server reports. A failed BMLibrarian migration leaves neither
-/// its tables nor its version row; bmlib's `ensure_schema` runs statement by
-/// statement, so it can stop part way (re-running completes it).
-pub fn migrate(db: &mut dyn Db) -> Result<usize, DbError> {
-    execute(
-        db,
-        "SELECT pg_advisory_lock(?)",
-        &[Value::Int(MIGRATION_LOCK_KEY)],
-    )?;
-    let result = ensure_schema(db).and_then(|()| run_migrations(db, migrations()));
+/// [`MigrateError::Locked`] when another session keeps the lock for
+/// 2 minutes, else whatever the server reports. A failed BMLibrarian
+/// migration leaves neither its tables nor its version row; bmlib's
+/// `ensure_schema` runs statement by statement, so it can stop part way
+/// (re-running completes it).
+pub fn migrate(db: &mut dyn Db) -> Result<usize, MigrateError> {
+    migrate_within(db, LOCK_WAIT)
+}
+
+/// [`migrate`], waiting at most `lock_wait` for another session's migration.
+///
+/// # Errors
+///
+/// As [`migrate`].
+pub fn migrate_within(db: &mut dyn Db, lock_wait: Duration) -> Result<usize, MigrateError> {
+    lock(db, lock_wait)?;
+    let result = missing_bmlib_columns(db).and_then(|columns| {
+        ensure_schema(db)?;
+        Ok(columns + run_migrations(db, migrations())?)
+    });
     let unlocked = execute(
         db,
         "SELECT pg_advisory_unlock(?)",
         &[Value::Int(MIGRATION_LOCK_KEY)],
     );
-    let applied = result?;
+    let changes = result.map_err(|e| explain(db, e))?;
     unlocked?;
-    Ok(applied)
+    Ok(changes)
 }
 
 /// Which lexical index the chunk text has; `None` before migration 1 ran.
