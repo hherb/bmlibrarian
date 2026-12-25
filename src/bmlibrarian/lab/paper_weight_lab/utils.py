@@ -8,7 +8,9 @@ These functions have no side effects and are easily testable.
 from typing import Optional, List, Dict, Any, Union
 from datetime import datetime
 
-from .constants import SCORE_DECIMALS, AUTHOR_DISPLAY_MAX_LENGTH
+from .constants import (
+    SCORE_DECIMALS, AUTHOR_DISPLAY_MAX_LENGTH, NEEDS_REASSESSMENT_LABEL,
+)
 
 
 # =============================================================================
@@ -163,7 +165,8 @@ def format_document_metadata(
 def format_recent_assessment_display(
     title: Optional[str],
     final_weight: float,
-    max_title_length: int = 60
+    max_title_length: int = 60,
+    needs_reassessment: bool = False,
 ) -> str:
     """
     Format a recent assessment for dropdown display.
@@ -172,14 +175,19 @@ def format_recent_assessment_display(
         title: Document title
         final_weight: Assessment score
         max_title_length: Maximum title length before truncation
+        needs_reassessment: The stored assessment is a placeholder or of an
+            older version (it is re-run when selected), so its weight is not
+            shown
 
     Returns:
-        Formatted string like "[7.5] Paper Title..."
+        Formatted string like "[7.5] Paper Title...", or
+        "[needs re-assessment] Paper Title..."
     """
     display_title = title or 'No title'
     truncated, was_truncated = truncate_with_ellipsis(display_title, max_title_length)
+    label = NEEDS_REASSESSMENT_LABEL if needs_reassessment else f"{final_weight:.1f}"
 
-    return f"[{final_weight:.1f}] {truncated}"
+    return f"[{label}] {truncated}"
 
 
 # =============================================================================

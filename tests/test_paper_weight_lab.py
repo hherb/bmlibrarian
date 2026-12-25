@@ -31,6 +31,11 @@ DB_MANAGER_PATH = 'bmlibrarian.agents.paper_weight.db.get_db_manager'
 # Not 1: a hardcoded PubMed id would pass unnoticed (#344)
 PUBMED_SOURCE_ID = 7
 
+# A detail row (as the jsonb array get_recent_assessments reads) of an
+# assessment the cache serves: methodological quality from a study assessment
+GOOD_DETAIL = ['methodological_quality', 'randomization', 'adequate', 2.0, None,
+               'Extracted from StudyAssessmentAgent']
+
 
 def mock_db(mock_cursor: MagicMock):
     """Patch get_db_manager() so its connection yields ``mock_cursor``."""
@@ -170,9 +175,9 @@ class TestGetRecentAssessments:
         mock_cursor = MagicMock()
         mock_cursor.fetchall.return_value = [
             (12345, 'Recent Paper 1', 11111111, '10.1111/rp1', 7.5,
-             datetime(2024, 1, 15, 10, 30), '1.0.0'),
+             datetime(2024, 1, 15, 10, 30), '1.0.0', [GOOD_DETAIL]),
             (54321, 'Recent Paper 2', 22222222, '10.2222/rp2', 6.8,
-             datetime(2024, 1, 14, 9, 0), '1.0.0'),
+             datetime(2024, 1, 14, 9, 0), '1.0.0', [GOOD_DETAIL]),
         ]
 
         with mock_db(mock_cursor):
@@ -183,13 +188,54 @@ class TestGetRecentAssessments:
         assert results[0]['title'] == 'Recent Paper 1'
         assert results[0]['final_weight'] == 7.5
         assert results[0]['version'] == '1.0.0'
+        assert [r['reassess_reason'] for r in results] == [None, None]
+
+    def test_assessments_the_cache_will_not_serve_carry_the_reason(self):
+        """Placeholder and old-version assessments are listed with why (#414)."""
+        failed = ['error', 'error', 'assessment_failed', 0.0, None,
+                  'LLM assessment failed: timeout']
+        when = datetime(2024, 1, 15)
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [
+            (1, 'Failed', None, None, 5.0, when, '1.0.0', [GOOD_DETAIL, failed]),
+            (2, 'Old', None, None, 7.0, when, '0.9.0', [GOOD_DETAIL]),
+            (3, 'Good', None, None, 7.0, when, '1.0.0', [GOOD_DETAIL]),
+        ]
+
+        with mock_db(mock_cursor):
+            results = get_recent_assessments(current_version='1.0.0')
+
+        reasons = [r['reassess_reason'] for r in results]
+        assert reasons[0] == 'a row marks a failed assessment'
+        assert '0.9.0' in reasons[1]
+        assert reasons[2] is None
+        # One query: the detail rows come with the list, not one fetch per entry
+        mock_cursor.execute.assert_called_once()
+        assert 'assessment_details' in mock_cursor.execute.call_args[0][0]
+
+    def test_a_configured_study_type_is_not_a_placeholder(self):
+        """A study type of the configured hierarchy needs no re-assessment."""
+        custom = ['study_design', 'study_type', 'registry_study', 6.0, None, 'LLM']
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [
+            (1, 'Custom', None, None, 6.0, datetime(2024, 1, 15), '1.0.0',
+             [GOOD_DETAIL, custom]),
+        ]
+
+        with mock_db(mock_cursor):
+            flagged = get_recent_assessments()
+        with mock_db(mock_cursor):
+            known = get_recent_assessments(study_types=['registry_study'])
+
+        assert 'registry_study' in flagged[0]['reassess_reason']
+        assert known[0]['reassess_reason'] is None
 
     def test_get_recent_assessments_with_limit(self):
         """Test fetching recent assessments with custom limit."""
         mock_cursor = MagicMock()
         mock_cursor.fetchall.return_value = [
             (12345, 'Paper', 11111111, '10.1111/p', 7.0,
-             datetime(2024, 1, 15), '1.0.0'),
+             datetime(2024, 1, 15), '1.0.0', [GOOD_DETAIL]),
         ]
 
         with mock_db(mock_cursor):

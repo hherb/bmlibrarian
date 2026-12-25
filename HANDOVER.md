@@ -10,6 +10,31 @@ off new work. Longer-term structural items live in
 
 ## Recently landed (context)
 
+- **Autostart entry of another folder #451, rust.yml #453, Recent
+  Assessments #414** (2026-12-25, branch
+  `fix/451-453-414-autostart-ci-recent`). `bml setup`'s Autostart step no
+  longer replaces a login entry that names another configuration folder: it
+  changes nothing and ends with a warning that names that folder and the
+  command that moves the entry (`other_folder_warning`;
+  `bml_pgserver::autostart::enabled_config_dir()` reads the folder back from
+  the plist, the systemd unit or the `Run` value). An entry for the same
+  folder with another program path is still replaced, as is an entry bml did
+  not write or a Linux unit that was never linked; `bml server autostart
+  enable` still replaces any entry. **Consequence:** a second configuration
+  folder set up while another has the entry gets no start at login until
+  that command is run. `rust.yml` has `permissions: contents: read` and
+  checkout pinned by SHA (the one `pgdist.yml` uses). The paper weight lab's
+  Recent Assessments list shows "[needs re-assessment]" in place of the
+  weight of an assessment the cache will not serve
+  (`get_recent_assessments(current_version, study_types)` returns
+  `reassess_reason`, the detail rows come in the same query, the reason is
+  the entry's tooltip). Verified: suite 5089 passed, 78 skipped; `cargo test
+  -- --include-ignored` 362 passed with pg_search; Linux and Windows (gnu)
+  clippy for `bml-pgserver` (cross-target, not run there); the new query run
+  read-only on `knowledgebase` (117 assessments, 2 labelled). Not run: setup
+  against a real login entry (this Mac has none), the Windows `reg query`
+  path, the lab window by hand.
+
 - **Secret-save failures, browser cookies, #472** (2026-11-26, branch
   `fix/472-secret-save-cookie-scope`). `OpenAthensAuth._save_session()`
   returns whether it wrote the file; after a login whose save failed,
@@ -54,55 +79,27 @@ off new work. Longer-term structural items live in
   256 d anyway). 040 applied to `bmlibrarian_dev`; it installs on
   `knowledgebase` at its next non-test connection.
 
-- **Configuration tab Ollama URL, #480** (2026-11-26, branch
-  `fix/480-ollama-url-host`). The General settings field reads and writes
-  `ollama.host` (it edited `ollama.base_url`, which nothing reads). **Save
-  As** writes `BMLibrarianConfig.without_env_overrides(collected values)`,
-  so a `BMLIB_OLLAMA_HOST` value is not saved to the file (new public method;
-  `_persistable_config()` uses it). **Save** and **Sync to Database** apply
-  the tab's values through `_apply_collected_config()`: stripped, then set
-  inside `_env_overrides_lifted()`, so after Reset or Load the env value
-  still applies in memory (review finding). The Ollama parts of
-  `doc/users/configuration_guide.md` now name `ollama.host` and
-  `BMLIB_OLLAMA_HOST`; the rest of its schema section is still out of date.
-  Verified: suite 5066 passed, 73 skipped; the widget test fails on the old
-  code. Not run in the Qt app.
+- **Configuration tab and env overrides, #480, #477** (2026-11-26; details
+  in git history). The Configuration tab's Ollama URL edits `ollama.host`;
+  **Save As** writes `BMLibrarianConfig.without_env_overrides(...)`, **Save**
+  and **Sync to Database** go through `_apply_collected_config()`.
+  `BMLibrarianConfig` records each applied `BMLIB_*` override with the value
+  under it (`_env_applied`); `sync_to_database()`, `save_config()` and
+  `export_to_json()` save `_persistable_config()` (told apart by value, so a
+  value set equal to the env value is not saved); loads and resets change
+  the config inside `_env_overrides_lifted()`. Outside its Ollama parts, the
+  schema section of `doc/users/configuration_guide.md` is still out of date.
+  Not run in the Qt app.
 
-- **Env overrides no longer saved, #477** (2026-11-26, branch
-  `fix/477-env-overrides-not-saved`). `BMLibrarianConfig` records each
-  applied `BMLIB_*` override with the value underneath it
-  (`_env_applied`); `sync_to_database()`, `save_config()` and
-  `export_to_json()` save `_persistable_config()` (env values put back, a
-  key the override created dropped; a key the user changed since is saved
-  as is; told apart by value, so a value set equal to the env value is not
-  saved). `_sync_from_database()`, `import_from_json()`,
-  `reset_to_defaults()` and the Settings tab's Reset change the config
-  inside `_env_overrides_lifted()` (overrides out, then applied again, also
-  on failure); that Reset no longer aliases `DEFAULT_CONFIG`. Verified:
-  suite 5050 passed, 73 skipped. Not run in the Qt app.
-
-- **Login settings order #438, pdf_matcher #456** (2026-11-25, branch
-  `fix/settings-pdfmatcher-438-456`). At login `_sync_from_database` merges
-  only the user's own `bmlsettings.user_settings` rows
-  (`UserSettingsManager.get_own_settings()`) and then re-applies the
-  `BMLIB_*` env overrides; the seeded `default_settings` rows no longer
-  override `config.json`/env (owner decision 2026-11-25: order is env > user
-  rows > JSON > `DEFAULT_CONFIG`; CLAUDE.md and both settings docs updated).
-  Saved rows of a category missing from `DEFAULT_CONFIG` (e.g. `gui`) are
-  merged too. The blocking Qt "import your JSON config?" modal (it came back
-  on every login, a "No" was never remembered) is now an INFO toast pointing
-  at Configuration → Sync to Database; `migrate_config_to_db.py`
-  merge/`--export --user` use the user's rows only; the CLI warns when the
-  saved settings failed to load. `pdf_matcher`: a PDF at the target while
-  the document has no working `pdf_filename` (interrupted import) is linked,
-  status `linked` (`would_link` in dry runs; the CLI exits 0, the directory
-  summary counts it). `check_document_status`, `quick_database_lookup` and
-  `find_alternative_matches` re-raise `psycopg.Error`;
-  `match_and_import_pdf` reports any error as `failed` for that file
-  instead of falling back to title matching or ending a directory batch.
-  Title matches now pick the best score, not the lowest document id; a
-  dry-run directory import no longer counts `would_import` as failed. Not
-  run against a live login or a real PDF import.
+- **Login settings order #438, pdf_matcher #456** (2026-11-25; details in
+  git history). At login only the user's own `bmlsettings.user_settings`
+  rows are merged, then the `BMLIB_*` overrides are applied again (owner
+  decision 2026-11-25: env > user rows > JSON > `DEFAULT_CONFIG`); the "import
+  your JSON config?" modal is an INFO toast. `pdf_matcher`: a PDF at the
+  target of a document without a working `pdf_filename` is linked (`linked`,
+  `would_link` in dry runs); database errors are re-raised and reported as
+  `failed` for that file; title matches pick the best score. Not run against
+  a live login or a real PDF import.
 
 - **Import/embedding fixes #442, #444, #446** (2026-11-25, branch
   `fix/import-embed-442-444-446`). `DocumentEmbedder.embed_documents` pages
@@ -292,7 +289,7 @@ off new work. Longer-term structural items live in
 - **Early-to-mid November 2026, Python side** (details in git history and
   the linked docs): paper-weight sample sizes read thousands separators and
   placeholder rows are no longer served from the cache
-  (`failure_placeholder_reason`; #358, #357; open: #414); plain `pytest
+  (`failure_placeholder_reason`; #358, #357, #414); plain `pytest
   tests/` is hermetic (`--run-live` / `BMLIBRARIAN_TEST_DB_ENV`,
   `_block_live_services`; #334, #251; `test_database_guard.md`); the SQL
   settings-category lists are tested against `VALID_SETTINGS_CATEGORIES`
@@ -413,11 +410,8 @@ value — pick one, or pull an item from ROADMAP.md:
      #401) once one contains #760 and #770 (v0.13.0 has neither).
   `bml-pgserver` leftovers: #397 (needs Windows), #399 (owner decision on a
   port taken after init); bml-db review follow-ups: #424;
-  bml-library: #430, #433.
-
-- **2026-11-13 repo audit issues #434–#453** (filed 2026-11-14; all but two
-  fixed). Installer: #451 (setup replaces another config folder's login
-  entry), #453 (rust.yml permissions, SHA-pinned checkout).
+  bml-library: #430, #433, #469; bml-app: #467. The 2026-11-13 repo audit
+  issues (#434–#453) are all fixed.
 
 - Remaining citation rejections: 10 of the 106 #303 pairs are below the
   similarity threshold (long multi-sentence quotes that drift). Known sentence-bounds misses: lost text with a single
@@ -428,8 +422,6 @@ value — pick one, or pull an item from ROADMAP.md:
 - #320 — after rejecting every discovered source, the doi.org fallback may
   fetch the same PDF again (owner decision needed: skip fallback, compare
   redirect target, or document).
-- #414 — paper weight lab's Recent Assessments list: label placeholder /
-  old-version assessments (small; reuse `db.failure_placeholder_reason`).
 - #283 — rebuild `pmc_bulk_cli` list/download/sync on the PMC Cloud
   Service S3 inventory (structural; discovery side already ported).
 
@@ -461,8 +453,8 @@ have drifted since the 2026-07-19 review. Full details, including the
 ### Verify
 
 - **The full suite is green** since PR #336: `QT_QPA_PLATFORM=offscreen uv
-  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-11-26:
-  **5085 passed, 78 skipped** in about 2 min (hermetic since #334;
+  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-12-25:
+  **5089 passed, 78 skipped** in about 3 min (hermetic since #334;
   add `--run-live` for the live tests, which read the configured database). Without
   `offscreen`, `test_annotation_widget.py::...::test_explanation_field_typing`
   can fail when another app holds OS focus (`qWaitForWindowActive`). No `--continue-on-collection-errors` or marker deselection needed;
@@ -475,8 +467,8 @@ have drifted since the 2026-07-19 review. Full details, including the
   compare to your tree (normalize away line numbers).
 - Rust: `cd rust && cargo test`; with a real PG18 (and pg_search for the BM25
   branch) add `-- --include-ignored` (env vars in CLAUDE.md, memory
-  `reference-local-pg18-bindir`): 307 passed on 2026-11-15 with pg_search
-  (305 after #428). The first build
+  `reference-local-pg18-bindir`): 362 passed on 2026-12-25 with pg_search.
+  The first build
   compiles llama.cpp and MuPDF (about 1.5 min on the owner's Mac).
 - `uv run python bmlibrarian_cli.py --quick` still runs end-to-end for a
   manual smoke check when touching the core agent workflow.

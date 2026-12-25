@@ -47,7 +47,7 @@ pub(crate) fn run(
         StepId::Hardware => hardware(plan, http, report),
         StepId::Database => database(plan, report),
         StepId::Library => library(plan),
-        StepId::Autostart => autostart(plan),
+        StepId::Autostart => autostart(plan, report),
         StepId::Ollama => ensure_ollama(http, &plan.ollama_host, &plan.config_dir, report),
         StepId::Models => models(plan, http, report),
         StepId::EmbeddingModel => embedding_model(plan, report),
@@ -436,8 +436,25 @@ fn library(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
     }
 }
 
-/// Register the private server to start at login (skipped for an existing server).
-fn autostart(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
+/// The warning when the login entry, for `entry_dir`, belongs to another
+/// configuration folder than `dir`: setup leaves such an entry alone (#451).
+fn other_folder_warning(entry_dir: Option<&Path>, dir: &Path) -> Option<String> {
+    let other = entry_dir.filter(|entry_dir| *entry_dir != dir)?;
+    Some(format!(
+        "Start at login is already set up for the configuration folder {}, so it was left as it is: the database of {} will not start at login. To move start at login to this folder, run `bml --config-dir \"{}\" server autostart enable`.",
+        other.display(),
+        dir.display(),
+        dir.display()
+    ))
+}
+
+/// Register the private server to start at login (skipped for an existing
+/// server, and left alone with a warning when another configuration folder
+/// has the login entry).
+fn autostart(
+    plan: &SetupPlan,
+    report: &mut dyn FnMut(StepEvent),
+) -> Result<StepOutcome, SetupError> {
     let dir = &plan.config_dir;
     let existing_server = matches!(plan.database, Some(DatabasePlan::Existing(_)))
         // No plan, or the bundled plan, resumes whatever was saved.
@@ -459,6 +476,15 @@ fn autostart(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
     let exe = login_program(plan)?;
     if bml_pgserver::autostart::is_enabled(&exe, dir)? {
         return Ok(StepOutcome::AlreadyPresent);
+    }
+    let entry_dir = bml_pgserver::autostart::enabled_config_dir()?;
+    if let Some(warning) = other_folder_warning(entry_dir.as_deref(), dir) {
+        return Ok(report_warnings(
+            StepId::Autostart,
+            vec![warning],
+            StepOutcome::AlreadyPresent,
+            report,
+        ));
     }
     bml_pgserver::autostart::enable(&exe, dir)?;
     Ok(StepOutcome::Installed)
@@ -881,12 +907,33 @@ mod tests {
     #[test]
     fn autostart_without_private_database_fails_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let outcome = autostart(&plan(dir.path())).unwrap();
+        let outcome = autostart(&plan(dir.path()), &mut |_| {}).unwrap();
         assert!(
             matches!(&outcome, StepOutcome::Failed(m) if m.contains("Database step")),
             "{outcome:?}"
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn login_entry_of_another_config_folder_is_warned_about_not_replaced() {
+        let (mine, other) = (
+            Path::new("/home/u/bml-try"),
+            Path::new("/home/u/.bmlibrarian"),
+        );
+        let warning = other_folder_warning(Some(other), mine).unwrap();
+        assert!(warning.contains("/home/u/.bmlibrarian"), "{warning}");
+        assert!(
+            warning.contains("--config-dir \"/home/u/bml-try\" server autostart enable"),
+            "{warning}"
+        );
+        // This folder's own entry (say, with an old program path) and no
+        // entry are both set up as before.
+        assert_eq!(
+            other_folder_warning(Some(Path::new("/home/u/bml-try/")), mine),
+            None
+        );
+        assert_eq!(other_folder_warning(None, mine), None);
     }
 
     #[test]
@@ -1060,7 +1107,7 @@ mod tests {
             },
         )
         .unwrap();
-        let outcome = autostart(&bundled(dir.path())).unwrap();
+        let outcome = autostart(&bundled(dir.path()), &mut |_| {}).unwrap();
         assert!(
             matches!(outcome, StepOutcome::Skipped { .. }),
             "{outcome:?}"

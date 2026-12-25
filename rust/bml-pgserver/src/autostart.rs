@@ -8,14 +8,14 @@
 //! restart never fights a supervisor.
 //!
 //! There is one entry per user: enabling for another configuration folder
-//! replaces it. The entry records the running `bml` executable, so enable it
-//! from an installed `bml`, not a `cargo run` build that may move.
+//! replaces it ([`enabled_config_dir`] tells a caller that wants to ask
+//! first). The entry records the running `bml` executable, so enable it from
+//! an installed `bml`, not a `cargo run` build that may move.
 
 use std::ffi::OsString;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::fs;
 use std::path::Path;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::path::PathBuf;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::process::Command;
@@ -485,6 +485,105 @@ pub fn is_enabled(exe: &Path, config_dir: &Path) -> Result<bool, PgServerError> 
     }
 }
 
+/// The text between the first `before` in `text` and the next `after`.
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+fn between<'a>(text: &'a str, before: &str, after: &str) -> Option<&'a str> {
+    let rest = &text[text.find(before)? + before.len()..];
+    Some(&rest[..rest.find(after)?])
+}
+
+/// The configuration folder in a plist [`render_launch_agent`] wrote.
+#[cfg(any(target_os = "macos", test))]
+fn launch_agent_config_dir(plist: &str) -> Option<PathBuf> {
+    let dir = between(
+        plist,
+        "<string>--config-dir</string>\n        <string>",
+        "</string>",
+    )?;
+    // `&amp;` last, so an escaped `&lt;` in the folder name stays as text.
+    let dir = dir
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Some(dir.into())
+}
+
+/// The configuration folder, still quoted, in a command line of
+/// double-quoted words ([`render_systemd_unit`], [`windows_run_command`]).
+#[cfg(any(target_os = "linux", windows, test))]
+fn quoted_config_dir(command: &str) -> Option<&str> {
+    between(command, "\"--config-dir\" \"", "\" \"server\" \"start\"")
+}
+
+/// The reverse of [`systemd_quote`], without the outer quotes: each of
+/// `\`, `%` and `$` there is followed by the character it stands for.
+#[cfg(any(target_os = "linux", test))]
+fn systemd_unquote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' | '%' | '$' => chars.next().unwrap_or(c),
+            _ => c,
+        });
+    }
+    out
+}
+
+/// The reverse of [`windows_quote`], without the outer quotes: trailing
+/// backslashes were doubled.
+#[cfg(any(windows, test))]
+fn windows_unquote(text: &str) -> String {
+    let stem = text.trim_end_matches('\\');
+    format!("{stem}{}", "\\".repeat((text.len() - stem.len()) / 2))
+}
+
+/// The configuration folder the login entry starts the server for. `None`
+/// when there is no entry, or it is not one [`enable`] wrote (on Linux, also
+/// when `systemctl enable` never linked the unit).
+pub fn enabled_config_dir() -> Result<Option<PathBuf>, PgServerError> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist = read_previous(&launch_agent_path(LAUNCH_AGENT_LABEL)?)?;
+        Ok(plist.and_then(|bytes| launch_agent_config_dir(&String::from_utf8_lossy(&bytes))))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let unit_dir = home()?.join(SYSTEMD_USER_DIR);
+        let link = unit_dir.join(SYSTEMD_WANTS_DIR).join(SYSTEMD_UNIT_NAME);
+        if link.symlink_metadata().is_err() {
+            return Ok(None);
+        }
+        let unit = read_previous(&unit_dir.join(SYSTEMD_UNIT_NAME))?;
+        Ok(unit.and_then(|bytes| {
+            quoted_config_dir(&String::from_utf8_lossy(&bytes))
+                .map(|dir| systemd_unquote(dir).into())
+        }))
+    }
+    #[cfg(windows)]
+    {
+        let out = Command::new("reg")
+            .args(["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE])
+            .output()
+            .map_err(|source| PgServerError::Spawn {
+                program: "reg".into(),
+                source,
+            })?;
+        // `reg query` fails when the value is not there.
+        Ok(out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+            .and_then(|stdout| quoted_config_dir(&stdout).map(|dir| windows_unquote(dir).into())))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        Ok(None)
+    }
+}
+
 /// Stop starting the server at login (the running server is left alone).
 pub fn disable() -> Result<(), PgServerError> {
     #[cfg(target_os = "macos")]
@@ -595,6 +694,38 @@ mod tests {
             results.next().expect("no more attempts expected")
         });
         (result, calls)
+    }
+
+    #[test]
+    fn login_entry_gives_back_its_config_dir() {
+        let exe = Path::new(EXE);
+        // Characters each format escapes; Windows paths cannot hold a `"`.
+        let awkward = "/Users/R&D <x> 'q' \"z\"/50% $HOME \\cfg &amp;";
+        for dir in [CONFIG, awkward, "/ends/with/backslash\\"] {
+            let dir = Path::new(dir);
+            assert_eq!(
+                launch_agent_config_dir(&render_launch_agent(exe, dir)).as_deref(),
+                Some(dir)
+            );
+            let unit = render_systemd_unit(exe, dir);
+            assert_eq!(
+                quoted_config_dir(&unit).map(systemd_unquote).as_deref(),
+                dir.to_str()
+            );
+        }
+        for dir in [CONFIG, r"D:\", r"C:\Users\a b\cfg\\"] {
+            let reg = format!(
+                "\r\n{WINDOWS_RUN_KEY}\r\n    {WINDOWS_RUN_VALUE}    REG_SZ    {}\r\n",
+                windows_run_command(exe, Path::new(dir))
+            );
+            assert_eq!(
+                quoted_config_dir(&reg).map(windows_unquote).as_deref(),
+                Some(dir)
+            );
+        }
+        // Not an entry bml wrote.
+        assert_eq!(launch_agent_config_dir("<plist/>"), None);
+        assert_eq!(quoted_config_dir("ExecStart=/bin/true"), None);
     }
 
     #[test]

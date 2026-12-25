@@ -207,8 +207,11 @@ Order of `adopt`, which is what makes a re-run resume:
   - Windows: output is lost (issue #397). Trailing backslashes in
     arguments are doubled before the closing quote.
 - There is one autostart entry per user; enabling for another config folder
-  replaces it. The entry records `current_exe()`, so enable it from an
-  installed `bml`, not a `cargo run` build in `target/debug`.
+  replaces it. `autostart::enabled_config_dir()` reads the folder back from
+  the entry (`None` for no entry or one bml did not write), so `bml setup`
+  can leave another folder's entry alone (#451). The entry records
+  `current_exe()`, so enable it from an installed `bml`, not a `cargo run`
+  build in `target/debug`.
 - `bml server autostart enable` refuses (exit 2) when nothing is set up.
 - The server outlives the launchd job because `pg_ctl` puts the postmaster in
   its own session. This was verified on macOS: the job exits 0 and the server

@@ -63,6 +63,9 @@ WEIGHT_SLIDER_PRECISION = 100  # Divide by this to get actual weight (0.00-1.00)
 
 AUTHOR_DISPLAY_MAX_LENGTH = 100  # Max chars before truncation in metadata display
 
+# Shown in Recent Assessments in place of a weight the cache will not serve
+NEEDS_REASSESSMENT_LABEL = "needs re-assessment"
+
 
 # =============================================================================
 # Status Spinner Configuration
@@ -152,6 +155,7 @@ __all__ = [
     'WEIGHT_SLIDER_PRECISION',
     # Display
     'AUTHOR_DISPLAY_MAX_LENGTH',
+    'NEEDS_REASSESSMENT_LABEL',
     # Spinner
     'SPINNER_ANIMATION_INTERVAL_MS',
     'SPINNER_FRAMES',

@@ -173,8 +173,12 @@ without one (`db.failure_placeholder_reason`, #357: a `study_type` outside
 `DEFAULT_STUDY_TYPE_HIERARCHY`, the configured hierarchy and `'unknown'`; no
 MQ rows at all; an MQ/RoB dimension whose components differ from
 `MQ_COMPONENTS`/`ROB_COMPONENTS`, unless one of its rows came from a study
-assessment) as not cached, logging the reason,, so they are
-re-assessed and overwritten. `force_recompute` is passed on as
+assessment) as not cached, logging the reason, so they are re-assessed and
+overwritten. `get_recent_assessments(current_version=…, study_types=…)`
+runs the same checks on the listed rows (their detail rows come in the same
+query) and returns the reason as `reassess_reason`; the paper weight lab's
+Recent Assessments list shows "[needs re-assessment]" for those in place of
+the stored weight (#414). `force_recompute` is passed on as
 `force_reassess`. `ResultsCacheManager` has no paper-weight getter. Still
 served: a pre-#349 reply that lacked the `study_type` or `sample_size` key
 (it reads as "unknown" / "not reported"), one with every component but no

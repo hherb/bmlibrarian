@@ -36,7 +36,9 @@ The top section provides two ways to select documents:
    - Queries starting with "10." or containing "/" are treated as DOIs
    - Other queries search by title
 
-2. **Recent Assessments**: Select from the dropdown of recently assessed documents
+2. **Recent Assessments**: Select from the dropdown of recently assessed
+   documents. Each entry shows the paper's weight, or "[needs re-assessment]"
+   when the stored assessment will be run again (see "Assessment Errors" below).
 
 If the selected document has no full text, the lab offers to search for its
 PDF online, as the "🔍 Find PDF" button on document cards does. The
@@ -211,10 +213,12 @@ Older assessments without such a note are also re-assessed when their
 study type is a label outside the known types (for example the free-text
 "cohort study" instead of "cohort_prospective"), when the
 methodological-quality part is missing, or when the methodological-quality
-or risk-of-bias part lists other items than the ones asked for. Such a stored assessment is no longer reused:
-**Assess Paper Weight** (and a systematic review) re-assesses the paper and
-replaces it. Until then it may still appear in **Recent Assessments** with
-its old weight.
+or risk-of-bias part lists other items than the ones asked for. Such a
+stored assessment is no longer reused: **Assess Paper Weight** (and a
+systematic review) re-assesses the paper and replaces it. Until then
+**Recent Assessments** lists it as "[needs re-assessment]" in place of its
+weight; hover over the entry to see why. The same label marks an assessment
+made by an older version of the method.
 
 Assessments made with the older keyword-based extraction (before November
 2025) may hold a sample size written with a thousands separator cut at the
