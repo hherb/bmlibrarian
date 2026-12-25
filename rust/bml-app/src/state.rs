@@ -15,6 +15,10 @@ use serde::Serialize;
 pub enum StartScreen {
     /// Nothing set up yet: the wizard's first screen.
     Welcome,
+    /// Nothing set up yet, and the app runs from a disk image or a temporary
+    /// place: ask to move it to Applications, as setup records where it is
+    /// (#467).
+    Move,
     /// Setup reached its last step (a library is recorded and the embedding
     /// model is in place): straight to search (spec: re-opening after setup
     /// goes to screen 6), or to topic choice when none is chosen yet
@@ -61,6 +65,15 @@ pub fn start_screen(config_dir: &Path) -> StartScreen {
     }
 }
 
+/// The screen instead of `screen` when the app runs from a temporary place.
+#[must_use]
+pub fn from_temporary_place(screen: StartScreen) -> StartScreen {
+    match screen {
+        StartScreen::Welcome => StartScreen::Move,
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +104,19 @@ mod tests {
     fn fresh_config_starts_at_welcome() {
         let cfg = tempfile::tempdir().unwrap();
         assert_eq!(start_screen(cfg.path()), StartScreen::Welcome);
+    }
+
+    #[test]
+    fn setup_from_a_temporary_place_asks_to_move_the_app_first() {
+        assert_eq!(
+            from_temporary_place(StartScreen::Welcome),
+            StartScreen::Move
+        );
+        // Set up already: searching works from anywhere.
+        assert_eq!(
+            from_temporary_place(StartScreen::Search),
+            StartScreen::Search
+        );
     }
 
     #[test]

@@ -10,6 +10,27 @@ off new work. Longer-term structural items live in
 
 ## Recently landed (context)
 
+- **Login items from a disk image #467, `migrate` follow-ups #424**
+  (2026-12-26, branch `fix/467-424-dmg-login-item-schema-lock`). macOS only:
+  `bml_pgserver::login_program::check_stays` refuses a program on a read-only
+  volume under `/Volumes` (a mounted DMG) or in an `AppTranslocation` folder;
+  `autostart::enable`, `schedule_updates` and setup's Autostart step call it
+  before they change anything. With nothing set up yet, the app started from
+  such a place opens on a "Move BMLibrarian to Applications first" screen.
+  `bml_db::migrate` waits at most 2 minutes for another session's migration
+  (`MigrateError::Locked`; it waited forever), names the owner and the `ALTER
+  DATABASE` to run when the database no longer belongs to `bml_app`
+  (`NotOwner`), and counts restored bmlib columns as changes, so setup no
+  longer says "already in place" after adding one. #424 item 4 (non-ASCII data
+  folder) was already covered by `bml-pgserver/tests/init.rs`. **Limits:** an
+  app moved after setup keeps its old login entries until the two commands in
+  `doc/users/bmlibrarian_app_guide.md` ("Installing") are run, as the app
+  itself has no way to run setup again; a volume mounted `nobrowse` is not
+  recognised. Verified: suite 5090 passed, 79 skipped; `cargo test --
+  --include-ignored` 374 passed with pg_search, plus 26 for `bml-app`; the
+  check refuses a program run from a real mounted DMG. Not run: the new screen
+  in the app window, a translocated app, setup from the DMG.
+
 - **Autostart entry of another folder #451, rust.yml #453, Recent
   Assessments #414** (2026-12-25, branch
   `fix/451-453-414-autostart-ci-recent`). `bml setup`'s Autostart step no
@@ -109,56 +130,22 @@ off new work. Longer-term structural items live in
   `failed` for that file; title matches pick the best score. Not run against
   a live login or a real PDF import.
 
-- **Import/embedding fixes #442, #444, #446** (2026-11-25, branch
-  `fix/import-embed-442-444-446`). `DocumentEmbedder.embed_documents` pages
-  by document ID in `batch_size` pages and no longer selects `full_text`, so
-  a full-source run without `--limit` holds one page in memory (#442; the
-  tqdm-without-total truthiness crash this exposed is fixed too). The
-  Europe PMC importer reads IDs from `front/article-meta` only (no more
-  eLife `….sa1` sub-article DOIs) and matches existing records by DOI
-  (case-insensitive), then by PMID against the PubMed source, before
-  inserting; a guarded UPDATE that changes no row now reports `skipped`
-  (#444). Migration 038 adds `idx_document_doi_lower` (`CONCURRENTLY`; 183 s
-  on `bmlibrarian_dev`) and 039 runs `ANALYZE document`: without expression
-  statistics the planner estimated 206 k matches and walked the primary key
-  for `LOWER(doi) = … ORDER BY id LIMIT 1`. Every `LOWER(doi)` lookup
-  (pdf_matcher, verification prompt, paper reviewer, benchmark test) now
-  uses the index; the DOI part of #333 is done. Both migrations run on the
-  next connection to `knowledgebase` too (owner approved, 2026-11-25). The
-  medRxiv importer updates a stored preprint when the API offers a newer
-  version (title, abstract, authors, `pdf_url`; full text only if the new
-  one was fetched, else the old is kept with a warning; the old PDF is
-  unlinked so `fetch-pdfs` fetches the new one). Rows without a `pdf_url`
-  (MECA) have an unknown version and are never overwritten; a new paper with
-  an invalid version is stored as v1. PDFs for v2+ are saved as
-  `<doi with / → _>v<n>.pdf`, and `fetch-pdfs` no longer blanks existing full
-  text when the PDF was already on disk (#446). Stale abstract chunks:
-  fixed since by migration 040 (#475). Verified: suite 5026 passed, 75
-  skipped; no new ruff/mypy findings; 038/039 applied on `bmlibrarian_dev`
-  (index valid, re-run applies nothing, plans checked). Importers not run
-  against medRxiv/Europe PMC.
+- **Import/embedding fixes #442, #444, #446** (2026-11-25; details in git
+  history). `DocumentEmbedder.embed_documents` pages by document ID; the
+  Europe PMC importer reads IDs from `front/article-meta` only and matches
+  existing records by DOI, then PMID; the medRxiv importer updates a stored
+  preprint when a newer version is posted (rows without a `pdf_url` are never
+  overwritten). Migrations 038 (`idx_document_doi_lower`, `CONCURRENTLY`) and
+  039 (`ANALYZE document`) make every `LOWER(doi)` lookup use the index (the
+  DOI part of #333); they run on the next connection to `knowledgebase` too
+  (owner approved, 2026-11-25). Importers not run against the live services.
 
-- **PubMed import fixes #445, #440, #441** (2026-11-25, branch
-  `fix/pubmed-import-445-440-441`). `pubmed_bulk_cli` `download-baseline`,
-  `download-updates`, `import` and `sync` exit 1 when any file failed
-  (`import`/`sync` also when a record could not be parsed);
-  `download_baseline`/`download_updates` return
-  `DownloadCounts(downloaded, failed)` so sync counts failed downloads too
-  (#445). The import profile accepts `1.5GB`/`2 GB`/`100B`, and `apply`
-  refuses before changing anything (`ImportProfileError`) when a current
-  `postgresql.auto.conf` value could not be restored later (#440). The setup
-  wizard's `download_and_import_baseline` is now `download_baseline` then
-  `import_all_files('baseline')`; `ImportQueue` and `_import_worker` are
-  gone (#441). **Trade-off:** the wizard no longer imports while
-  downloading, so a from-scratch baseline takes download + import time
-  instead of overlapping them (one worker, as before). Review follow-ups:
-  the wizard reports failed downloads/imports instead of "completed
-  successfully" and its completion page shows bulk article counts;
-  `pubmed_repair_cli.py repair --reimport` exits 1 on import errors; a
-  failed ALTER/restart in `apply`, or an unrestorable old state file,
-  raises `ImportProfileError` naming the state file. Verified: suite 4984
-  passed, 75 skipped; the new tests fail on the old code (the old wizard
-  path hangs). Not run against a live NCBI download or a real server.
+- **PubMed import fixes #445, #440, #441** (2026-11-25; details in git
+  history). `pubmed_bulk_cli` commands exit 1 when a file or record failed;
+  the import profile refuses to `apply` when a current setting could not be
+  restored later (`ImportProfileError`). **Trade-off:** the setup wizard
+  downloads the whole baseline, then imports it, instead of overlapping the
+  two. Not run against a live NCBI download or a real server.
 
 - **Security audit fixes #434, #449, #450 and migration lock #439**
   (2026-11-24/25; details in git history): OpenAthens cookies go to
@@ -177,7 +164,7 @@ off new work. Longer-term structural items live in
   retry loop (log `~/.bml-demo/build.log`). Spec and plan:
   `docs/superpowers/specs/2026-11-15-investor-demo-europepmc-design.md`,
   `docs/superpowers/plans/2026-11-15-investor-demo.md`. Open from that work:
-  #469 (topic rounds re-fetch unsettled days), #467 (DMG login item).
+  #469 (topic rounds re-fetch unsettled days).
 
 - **Signed, notarized macOS DMG of the Tauri app** (PR #466, merged
   2026-11-21).
@@ -282,7 +269,6 @@ off new work. Longer-term structural items live in
   Not covered: pg_search installed after migration 1 keeps tsvector
   (`shortcut:` in `schema.rs`); BM25 is not tested in the `rust` CI workflow
   (#399), only in the `pgdist` PR build (its paths include `rust/bml-db/**`).
-  Review follow-ups: #424.
 
 - **Bundled PostgreSQL (pgdist), piece 1 of the installer milestone**
   (2026-11-11 to 11-13, PRs #417, #420, #422; closes #416, #418, #419,
@@ -417,8 +403,7 @@ value — pick one, or pull an item from ROADMAP.md:
   3. bmlib is pinned by git rev; move to a tagged release (or crates.io,
      #401) once one contains #760 and #770 (v0.13.0 has neither).
   `bml-pgserver` leftovers: #397 (needs Windows), #399 (owner decision on a
-  port taken after init); bml-db review follow-ups: #424;
-  bml-library: #430, #433, #469; bml-app: #467. The 2026-11-13 repo audit
+  port taken after init); bml-library: #430, #433, #469. The 2026-11-13 repo audit
   issues (#434–#453) are all fixed.
 
 - Remaining citation rejections: 10 of the 106 #303 pairs are below the
@@ -461,8 +446,8 @@ have drifted since the 2026-07-19 review. Full details, including the
 ### Verify
 
 - **The full suite is green** since PR #336: `QT_QPA_PLATFORM=offscreen uv
-  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-12-25:
-  **5089 passed, 78 skipped** in about 3 min (hermetic since #334;
+  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-12-26:
+  **5090 passed, 79 skipped** in about 3 min (hermetic since #334;
   add `--run-live` for the live tests, which read the configured database). Without
   `offscreen`, `test_annotation_widget.py::...::test_explanation_field_typing`
   can fail when another app holds OS focus (`qWaitForWindowActive`). No `--continue-on-collection-errors` or marker deselection needed;
@@ -475,7 +460,7 @@ have drifted since the 2026-07-19 review. Full details, including the
   compare to your tree (normalize away line numbers).
 - Rust: `cd rust && cargo test`; with a real PG18 (and pg_search for the BM25
   branch) add `-- --include-ignored` (env vars in CLAUDE.md, memory
-  `reference-local-pg18-bindir`): 362 passed on 2026-12-25 with pg_search.
+  `reference-local-pg18-bindir`): 374 passed on 2026-12-26 with pg_search.
   The first build
   compiles llama.cpp and MuPDF (about 1.5 min on the owner's Mac).
 - `uv run python bmlibrarian_cli.py --quick` still runs end-to-end for a

@@ -66,7 +66,7 @@ also prints Apple's log.
 
 | File | What it holds |
 |---|---|
-| `state.rs` | `config_dir_from(env, home)` (the `BML_CONFIG_DIR` variable, as `bml` resolves it) and `start_screen` (Search when a library is recorded and the embedding GGUF is at `bml_setup::gguf_path`). |
+| `state.rs` | `config_dir_from(env, home)` (the `BML_CONFIG_DIR` variable, as `bml` resolves it) and `start_screen` (Search when a library is recorded and the embedding GGUF is at `bml_setup::gguf_path`), and `from_temporary_place` (Move instead of Welcome). |
 | `view.rs` | Screen 5's `LibraryCounts` from `LibraryStatus`, `progress_line` (plain words per phase), and `minutes_left` from `SECONDS_PER_PAPER` (10, measured). |
 | `setup_view.rs` | `bml_beside` (the `bml` next to the app), `step_line` (a status line per `StepEvent`), and `topic_counts_with` (live Europe PMC counts, the stored ones after `TOPIC_COUNT_TIMEOUT`). |
 | `library_worker.rs` | `open_db` (starts a stopped private server and runs the `bml-db` migrations, as `bml library update` and `status` do, so a library made by an older version still updates), the `SearchWorker` thread, and `start_update` (`Pipeline::update` on its own thread under the library's worker lock). |
@@ -83,6 +83,11 @@ also prints Apple's log.
   and `schedule_updates` get the `bml` beside the app. Without one, setup
   skips start-at-login (its status line says "Left out: …") and the
   schedule is not recorded (a toast says so).
+- **No setup from a disk image.** When nothing is set up and
+  `bml_pgserver::login_program::check_stays` refuses the app's own path (a
+  read-only volume under `/Volumes`, or App Translocation), the window opens
+  on `screen-move`, which leads nowhere (#467). A finished library still
+  opens on Search from anywhere.
 - **The schedule comes after the lock.** `choose_topic(id)` only records the
   topic. `set_schedule(schedule)` runs once `start_update` holds the
   library's lock, because on macOS the scheduler starts a `bml library

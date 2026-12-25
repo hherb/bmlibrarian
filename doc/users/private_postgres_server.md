@@ -106,6 +106,7 @@ the entry belongs to another configuration folder, or `bml setup` cannot
 read which folder it belongs to (another program changed it), it leaves the
 entry alone and prints a warning with the command that moves it. Enable it
 from an installed `bml`, because the entry remembers where that program is.
+On macOS, a `bml` on a mounted disk image is refused for that reason.
 
 ## Problems
 

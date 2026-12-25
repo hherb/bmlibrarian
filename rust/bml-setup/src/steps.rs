@@ -430,9 +430,9 @@ fn library(plan: &SetupPlan) -> Result<StepOutcome, SetupError> {
         }
     };
     match bml_db::migrate(&mut client) {
-        Ok(applied) => Ok(created(folder_changed || applied > 0)),
+        Ok(changes) => Ok(created(folder_changed || changes > 0)),
         Err(e) => Ok(StepOutcome::Failed(format!(
-            "Updating the library's database failed: {e}. Run `bml setup` again; finished updates are kept."
+            "Updating the library's database failed: {e}."
         ))),
     }
 }
@@ -525,16 +525,21 @@ fn autostart(
 ///
 /// # Errors
 ///
-/// None is given and this program's own path cannot be found.
+/// None is given and this program's own path cannot be found, or the program
+/// will not stay where it is (a mounted disk image).
 pub(crate) fn login_program(plan: &SetupPlan) -> Result<PathBuf, SetupError> {
-    if let Some(program) = &plan.login_program {
-        return Ok(program.clone());
-    }
-    std::env::current_exe().map_err(|e| SetupError::Other {
-        message: format!(
-            "Could not find where the bml program itself is ({e}), which start at login needs. Run setup from an installed bml, or pass --skip autostart."
-        ),
-    })
+    let program = match &plan.login_program {
+        Some(program) => program.clone(),
+        None => std::env::current_exe().map_err(|e| SetupError::Other {
+            message: format!(
+                "Could not find where the bml program itself is ({e}), which start at login needs. Run setup from an installed bml, or pass --skip autostart."
+            ),
+        })?,
+    };
+    // Here too, not only in `enable`: an entry that already names this
+    // program would otherwise count as in place.
+    bml_pgserver::login_program::check_stays(&program)?;
+    Ok(program)
 }
 
 /// Pull each approved model that is missing and copy it to its approved name.
@@ -647,6 +652,18 @@ mod tests {
         );
         p.login_program = None;
         assert_eq!(login_program(&p).unwrap(), std::env::current_exe().unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_login_program_on_a_temporary_mount_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = plan(dir.path());
+        p.login_program = Some(PathBuf::from(
+            "/private/var/folders/T/AppTranslocation/1/d/B.app/Contents/MacOS/bml",
+        ));
+        let e = login_program(&p).unwrap_err().to_string();
+        assert!(e.contains("Applications"), "{e}");
     }
 
     const PULLED_AS: &str = "medgemma1.5:4b-it-q8_0";

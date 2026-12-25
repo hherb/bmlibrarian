@@ -170,6 +170,9 @@ integration job against a real PG18.
 `bml setup` enables autostart by default and the login entry records the
 running executable's path. Run it from an installed `bml`, not `cargo run`
 (whose binary lives in `target/`); with `cargo run` pass `--skip autostart`.
+On macOS the step fails when that program is on a mounted disk image or
+translocated (`bml_pgserver::login_program::check_stays`, #467), also when the
+login entry already names it.
 
 There is one login entry per user. The step replaces an entry for the same
 configuration folder (a moved `bml`; folders are compared after resolving

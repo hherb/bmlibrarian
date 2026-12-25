@@ -159,6 +159,13 @@ pub enum PgServerError {
         /// Why loading it again failed.
         source: Box<PgServerError>,
     },
+    /// The program to run at login is on a disk image or in a temporary
+    /// place, so its path would be gone by then.
+    #[error("{program} is on a disk image or in a temporary place, so it cannot be started at login: it is gone once the image is closed. Drag BMLibrarian to Applications, open it from there and run setup again")]
+    TemporaryProgram {
+        /// The program.
+        program: PathBuf,
+    },
     /// The configuration folder already uses another existing server.
     #[error("this configuration folder already uses the existing PostgreSQL at {saved}, not {requested}; pass --existing-server {saved}, or use a different --config-dir for the other server")]
     ExistingServerMismatch {

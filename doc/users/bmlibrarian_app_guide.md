@@ -10,8 +10,20 @@ traffic is the downloads.
 Open `BMLibrarian_<version>_<arch>.dmg` and drag **BMLibrarian** onto
 **Applications**, then start it from Applications. Do this before the first
 start: setup records where the app is, so that the database starts when you
-log in and the library keeps itself up to date. If you run the app from the
-open disk image, both stop working once the image is closed.
+log in and the library keeps itself up to date. Started from the open disk
+image (or, just after a download, from a temporary place macOS picked), the
+app asks you to move it first instead of setting up.
+
+If you move the app after setup, tell your Mac where it is now by running
+this in Terminal (with the app's new place, if it is not Applications):
+
+```bash
+/Applications/BMLibrarian.app/Contents/MacOS/bml server autostart enable
+/Applications/BMLibrarian.app/Contents/MacOS/bml library schedule weekly
+```
+
+Leave out the second line if you update the library only when you ask, or
+write `every 14` instead of `weekly` for another number of days.
 
 A test build that is not notarized is blocked the first time: open it once,
 then go to System Settings > Privacy & Security and press **Open Anyway**.

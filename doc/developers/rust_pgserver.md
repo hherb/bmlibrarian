@@ -20,6 +20,7 @@ through the `postgres` crate.
 | `init` | `init(&InitRequest, config_dir)`, the resumable setup; `connect(&ConnInfo)` (errors are `Connect`, naming role, database and address) |
 | `external` | Adopting an existing PG 18 (see "Existing servers") |
 | `autostart` | LaunchAgent / `systemd --user` / HKCU `Run` renderers, `enable` / `disable` |
+| `login_program` | `check_stays(exe)`: macOS only, refuses (`TemporaryProgram`) a program on a read-only volume under `/Volumes` (a mounted DMG) or in an `AppTranslocation` folder, as its path is gone by the next login (#467) |
 | `error` | `PgServerError`; database errors show the server's message, detail, `SQLSTATE` and hint |
 
 `bml-cli` (the `bml` binary) maps `bml server …` onto these functions.
@@ -213,7 +214,9 @@ Order of `adopt`, which is what makes a re-run resume:
   that is not UTF-8), so `bml setup` can leave an entry that is not its
   folder's alone (#451). A plist that a tool indented another way is still
   read. The entry records `current_exe()`, so enable it from an installed
-  `bml`, not a `cargo run` build in `target/debug`.
+  `bml`, not a `cargo run` build in `target/debug`. `enable` and
+  `schedule::schedule_updates` call `login_program::check_stays` before they
+  change anything.
 - `bml server autostart enable` refuses (exit 2) when nothing is set up.
 - The server outlives the launchd job because `pg_ctl` puts the postmaster in
   its own session. This was verified on macOS: the job exits 0 and the server

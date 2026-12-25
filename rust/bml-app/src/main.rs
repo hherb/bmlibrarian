@@ -41,10 +41,18 @@ struct App {
     setup_running: Mutex<bool>,
 }
 
-/// The screen to open on (`welcome` or `search`).
+/// The screen to open on (`welcome`, `move` or `search`).
 #[tauri::command]
 fn start_screen(app: State<'_, App>) -> StartScreen {
-    state::start_screen(&app.config_dir)
+    let screen = state::start_screen(&app.config_dir);
+    let stays = std::env::current_exe().map_or(true, |exe| {
+        bml_pgserver::login_program::check_stays(&exe).is_ok()
+    });
+    if stays {
+        screen
+    } else {
+        state::from_temporary_place(screen)
+    }
 }
 
 /// The best papers for `query` (empty for a blank query).
