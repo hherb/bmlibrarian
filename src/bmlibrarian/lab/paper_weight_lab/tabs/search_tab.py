@@ -228,7 +228,7 @@ class SearchTab(QWidget):
 
         try:
             # The version and study types the agent's cache lookup uses, so
-            # the list labels exactly the assessments it would re-run
+            # the list labels the assessments it would not serve
             recent = get_recent_assessments(
                 current_version=PaperWeightAssessmentAgent.VERSION,
                 study_types=get_agent_config('paper_weight_assessment').get(
@@ -236,7 +236,7 @@ class SearchTab(QWidget):
                 ),
             )
         except Exception as e:
-            logger.error(f"Could not load recent assessments: {e}")
+            logger.error(f"Could not load recent assessments: {e}", exc_info=True)
             # Non-modal: this runs at startup and after every selection.
             self.recent_combo.setItemText(0, "-- Could not load recent assessments (see log) --")
             return
@@ -250,7 +250,7 @@ class SearchTab(QWidget):
             if reason:
                 self.recent_combo.setItemData(
                     self.recent_combo.count() - 1,
-                    f"Selecting this paper assesses it again: {reason}.",
+                    f"Assess Paper Weight will assess this paper again: {reason}.",
                     Qt.ItemDataRole.ToolTipRole,
                 )
 

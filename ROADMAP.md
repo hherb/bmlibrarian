@@ -195,7 +195,7 @@ Qt review tab are done. Features that existed only in Flet and are now gone:
   share `org.bmlibrarian.*` entries and both can start at login. (#451 as
   filed is fixed, 2026-12-25: `bml setup` leaves another folder's server
   entry alone and warns; `server autostart enable` and `library schedule`
-  still replace the one entry.)
+  each still replace their own entry.)
 - A folder chooser on screen 2; editing the topic search; PDFs in the reader;
   the signed `.dmg`; Windows and Linux app builds.
 - The review follow-ups in #460 (a `FulltextSource` enum, one year-range

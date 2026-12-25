@@ -63,13 +63,22 @@ def test_recent_assessment_the_cache_will_not_serve_is_labelled(app: "QApplicati
         {'document_id': 2, 'title': 'Good', 'final_weight': 7.5,
          'reassess_reason': None},
     ]
-    with patch(f'{PKG}.tabs.search_tab.get_recent_assessments', return_value=recent) as get:
+    hierarchy = {'registry_study': 6.0}
+    with patch(f'{PKG}.tabs.search_tab.get_recent_assessments', return_value=recent) as get, \
+            patch(f'{PKG}.tabs.search_tab.get_agent_config',
+                  return_value={'study_type_hierarchy': hierarchy}) as config:
         tab = SearchTab()
 
+    # The version and study types the agent's cache lookup uses
     assert get.call_args.kwargs['current_version'] == PaperWeightAssessmentAgent.VERSION
+    config.assert_called_once_with('paper_weight_assessment')
+    assert get.call_args.kwargs['study_types'] is hierarchy
     combo = tab.recent_combo
     assert combo.itemText(1) == '[needs re-assessment] Failed'
-    assert 'a row marks a failed assessment' in combo.itemData(1, Qt.ItemDataRole.ToolTipRole)
+    tooltip = combo.itemData(1, Qt.ItemDataRole.ToolTipRole)
+    assert 'a row marks a failed assessment' in tooltip
+    # Selecting only opens the paper; the button runs the assessment
+    assert 'Assess Paper Weight' in tooltip
     assert combo.itemText(2) == '[7.5] Good'
     assert combo.itemData(2, Qt.ItemDataRole.ToolTipRole) is None
     # Selecting either still opens the paper

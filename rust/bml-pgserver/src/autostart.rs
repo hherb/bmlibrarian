@@ -8,9 +8,9 @@
 //! restart never fights a supervisor.
 //!
 //! There is one entry per user: enabling for another configuration folder
-//! replaces it ([`enabled_config_dir`] tells a caller that wants to ask
-//! first). The entry records the running `bml` executable, so enable it from
-//! an installed `bml`, not a `cargo run` build that may move.
+//! replaces it ([`login_entry`] tells a caller that wants to ask first). The
+//! entry records the running `bml` executable, so enable it from an
+//! installed `bml`, not a `cargo run` build that may move.
 
 use std::ffi::OsString;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -22,7 +22,7 @@ use std::process::Command;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::control::run;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 use crate::error::file_error;
 use crate::error::PgServerError;
 
@@ -284,9 +284,9 @@ pub(crate) fn restore_file(path: &Path, previous: Option<Vec<u8>>) -> std::io::R
 
 /// The login entry file at `path` before enable replaces it, or `None` when
 /// there is none.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) fn read_previous(path: &Path) -> Result<Option<Vec<u8>>, PgServerError> {
-    match fs::read(path) {
+    match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(file_error(path)(e)),
@@ -492,14 +492,12 @@ fn between<'a>(text: &'a str, before: &str, after: &str) -> Option<&'a str> {
     Some(&rest[..rest.find(after)?])
 }
 
-/// The configuration folder in a plist [`render_launch_agent`] wrote.
+/// The configuration folder in a plist [`render_launch_agent`] wrote, also
+/// after a tool (PlistBuddy, `plutil`) indented it another way.
 #[cfg(any(target_os = "macos", test))]
 fn launch_agent_config_dir(plist: &str) -> Option<PathBuf> {
-    let dir = between(
-        plist,
-        "<string>--config-dir</string>\n        <string>",
-        "</string>",
-    )?;
+    let (_, rest) = plist.split_once("<string>--config-dir</string>")?;
+    let dir = between(rest.trim_start(), "<string>", "</string>")?;
     // `&amp;` last, so an escaped `&lt;` in the folder name stays as text.
     let dir = dir
         .replace("&lt;", "<")
@@ -540,27 +538,59 @@ fn windows_unquote(text: &str) -> String {
     format!("{stem}{}", "\\".repeat((text.len() - stem.len()) / 2))
 }
 
-/// The configuration folder the login entry starts the server for. `None`
-/// when there is no entry, or it is not one [`enable`] wrote (on Linux, also
-/// when `systemctl enable` never linked the unit).
-pub fn enabled_config_dir() -> Result<Option<PathBuf>, PgServerError> {
+/// What the login entry says about the configuration folder it starts the
+/// server for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoginEntry {
+    /// There is no login entry (on Linux, also when `systemctl enable` never
+    /// linked the unit).
+    Absent,
+    /// An entry [`enable`] wrote for this configuration folder.
+    For(PathBuf),
+    /// An entry whose folder cannot be read: [`enable`] did not write it, it
+    /// was changed since, or its text is not UTF-8.
+    Unreadable,
+}
+
+/// The login entry with the text `entry` (`None`: there is none), its folder
+/// read by `config_dir`.
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+fn entry_from(entry: Option<&[u8]>, config_dir: impl Fn(&str) -> Option<PathBuf>) -> LoginEntry {
+    let Some(entry) = entry else {
+        return LoginEntry::Absent;
+    };
+    // Not UTF-8 (`reg query` writes the console code page): a folder name
+    // decoded lossily would be a guess, so none is read from it.
+    match std::str::from_utf8(entry).ok().and_then(config_dir) {
+        Some(dir) => LoginEntry::For(dir),
+        None => LoginEntry::Unreadable,
+    }
+}
+
+/// The login entry of the unit in `unit_dir`: none unless `systemctl enable`
+/// linked it into the wants folder, as for [`systemd_enabled`].
+#[cfg(any(target_os = "linux", test))]
+fn systemd_entry(unit_dir: &Path) -> Result<LoginEntry, PgServerError> {
+    let link = unit_dir.join(SYSTEMD_WANTS_DIR).join(SYSTEMD_UNIT_NAME);
+    if link.symlink_metadata().is_err() {
+        return Ok(LoginEntry::Absent);
+    }
+    let unit = read_previous(&unit_dir.join(SYSTEMD_UNIT_NAME))?;
+    Ok(entry_from(unit.as_deref(), |unit| {
+        quoted_config_dir(unit).map(|dir| systemd_unquote(dir).into())
+    }))
+}
+
+/// The login entry, with the configuration folder it starts the server for.
+pub fn login_entry() -> Result<LoginEntry, PgServerError> {
     #[cfg(target_os = "macos")]
     {
         let plist = read_previous(&launch_agent_path(LAUNCH_AGENT_LABEL)?)?;
-        Ok(plist.and_then(|bytes| launch_agent_config_dir(&String::from_utf8_lossy(&bytes))))
+        Ok(entry_from(plist.as_deref(), launch_agent_config_dir))
     }
     #[cfg(target_os = "linux")]
     {
-        let unit_dir = home()?.join(SYSTEMD_USER_DIR);
-        let link = unit_dir.join(SYSTEMD_WANTS_DIR).join(SYSTEMD_UNIT_NAME);
-        if link.symlink_metadata().is_err() {
-            return Ok(None);
-        }
-        let unit = read_previous(&unit_dir.join(SYSTEMD_UNIT_NAME))?;
-        Ok(unit.and_then(|bytes| {
-            quoted_config_dir(&String::from_utf8_lossy(&bytes))
-                .map(|dir| systemd_unquote(dir).into())
-        }))
+        systemd_entry(&home()?.join(SYSTEMD_USER_DIR))
     }
     #[cfg(windows)]
     {
@@ -572,15 +602,14 @@ pub fn enabled_config_dir() -> Result<Option<PathBuf>, PgServerError> {
                 source,
             })?;
         // `reg query` fails when the value is not there.
-        Ok(out
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-            .and_then(|stdout| quoted_config_dir(&stdout).map(|dir| windows_unquote(dir).into())))
+        let value = out.status.success().then_some(out.stdout.as_slice());
+        Ok(entry_from(value, |value| {
+            quoted_config_dir(value).map(|dir| windows_unquote(dir).into())
+        }))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        Ok(None)
+        Ok(LoginEntry::Absent)
     }
 }
 
@@ -700,7 +729,7 @@ mod tests {
     fn login_entry_gives_back_its_config_dir() {
         let exe = Path::new(EXE);
         // Characters each format escapes; Windows paths cannot hold a `"`.
-        let awkward = "/Users/R&D <x> 'q' \"z\"/50% $HOME \\cfg &amp;";
+        let awkward = "/Users/R&D <x> 'q' \"z\"/50% $HOME \\cfg &amp; &lt;";
         for dir in [CONFIG, awkward, "/ends/with/backslash\\"] {
             let dir = Path::new(dir);
             assert_eq!(
@@ -726,6 +755,63 @@ mod tests {
         // Not an entry bml wrote.
         assert_eq!(launch_agent_config_dir("<plist/>"), None);
         assert_eq!(quoted_config_dir("ExecStart=/bin/true"), None);
+    }
+
+    #[test]
+    fn reindented_plist_still_gives_its_config_dir() {
+        // What `PlistBuddy -c "Add ..."` leaves: tabs, not eight spaces.
+        let plist = render_launch_agent(Path::new(EXE), Path::new(CONFIG)).replace("    ", "\t");
+        assert_eq!(
+            launch_agent_config_dir(&plist).as_deref(),
+            Some(Path::new(CONFIG))
+        );
+    }
+
+    #[test]
+    fn entry_that_cannot_be_read_is_not_taken_for_no_entry() {
+        let parse = |text: &str| launch_agent_config_dir(text);
+        let plist = render_launch_agent(Path::new(EXE), Path::new(CONFIG));
+        assert_eq!(entry_from(None, parse), LoginEntry::Absent);
+        assert_eq!(
+            entry_from(Some(plist.as_bytes()), parse),
+            LoginEntry::For(CONFIG.into())
+        );
+        // A binary plist, another program's entry.
+        assert_eq!(
+            entry_from(Some(b"bplist00\xd1"), parse),
+            LoginEntry::Unreadable
+        );
+        assert_eq!(entry_from(Some(b"<plist/>"), parse), LoginEntry::Unreadable);
+        // `reg query` output in the console code page (0x81: cp850 `ü`).
+        let reg =
+            b"    V    REG_SZ    \"bml\" \"--config-dir\" \"C:\\J\x81rgen\" \"server\" \"start\"";
+        assert_eq!(
+            entry_from(Some(reg), |value| quoted_config_dir(value)
+                .map(|dir| windows_unquote(dir).into())),
+            LoginEntry::Unreadable
+        );
+    }
+
+    #[test]
+    fn systemd_entry_needs_the_wants_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let unit = dir.path().join(SYSTEMD_UNIT_NAME);
+        std::fs::write(
+            &unit,
+            render_systemd_unit(Path::new(EXE), Path::new(CONFIG)),
+        )
+        .unwrap();
+        // A unit file alone is a failed (or undone) enable.
+        assert_eq!(systemd_entry(dir.path()).unwrap(), LoginEntry::Absent);
+        let wants = dir.path().join(SYSTEMD_WANTS_DIR);
+        std::fs::create_dir(&wants).unwrap();
+        std::fs::write(wants.join(SYSTEMD_UNIT_NAME), "").unwrap();
+        assert_eq!(
+            systemd_entry(dir.path()).unwrap(),
+            LoginEntry::For(CONFIG.into())
+        );
+        std::fs::write(&unit, "[Service]\nExecStart=/bin/true\n").unwrap();
+        assert_eq!(systemd_entry(dir.path()).unwrap(), LoginEntry::Unreadable);
     }
 
     #[test]

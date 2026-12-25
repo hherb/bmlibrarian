@@ -213,6 +213,28 @@ class TestGetRecentAssessments:
         mock_cursor.execute.assert_called_once()
         assert 'assessment_details' in mock_cursor.execute.call_args[0][0]
 
+    def test_a_superseded_old_version_assessment_is_left_out(self):
+        """A paper the current version has re-assessed is listed once."""
+        when = datetime(2024, 1, 15)
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.return_value = [
+            (1, 'Redone', None, None, 8.0, when, '1.0.0', [GOOD_DETAIL]),
+            (1, 'Redone', None, None, 7.0, when, '0.9.0', [GOOD_DETAIL]),
+            (2, 'Old only', None, None, 7.0, when, '0.9.0', [GOOD_DETAIL]),
+        ]
+
+        with mock_db(mock_cursor):
+            checked = get_recent_assessments(current_version='1.0.0')
+        with mock_db(mock_cursor):
+            unchecked = get_recent_assessments()
+
+        assert [(r['document_id'], r['version']) for r in checked] == [
+            (1, '1.0.0'), (2, '0.9.0')]
+        assert checked[0]['reassess_reason'] is None
+        assert '0.9.0' in checked[1]['reassess_reason']
+        # No version to compare with: every row, as before
+        assert len(unchecked) == 3
+
     def test_a_configured_study_type_is_not_a_placeholder(self):
         """A study type of the configured hierarchy needs no re-assessment."""
         custom = ['study_design', 'study_type', 'registry_study', 6.0, None, 'LLM']

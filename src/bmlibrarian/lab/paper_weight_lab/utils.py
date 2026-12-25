@@ -176,8 +176,8 @@ def format_recent_assessment_display(
         final_weight: Assessment score
         max_title_length: Maximum title length before truncation
         needs_reassessment: The stored assessment is a placeholder or of an
-            older version (it is re-run when selected), so its weight is not
-            shown
+            older version (the next assessment of the paper replaces it), so
+            its weight is not shown
 
     Returns:
         Formatted string like "[7.5] Paper Title...", or

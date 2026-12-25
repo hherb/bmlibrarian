@@ -218,7 +218,7 @@ stored assessment is no longer reused: **Assess Paper Weight** (and a
 systematic review) re-assesses the paper and replaces it. Until then
 **Recent Assessments** lists it as "[needs re-assessment]" in place of its
 weight; hover over the entry to see why. The same label marks an assessment
-made by an older version of the method.
+made by an older version of the method, until the paper is assessed again.
 
 Assessments made with the older keyword-based extraction (before November
 2025) may hold a sample size written with a thousands separator cut at the

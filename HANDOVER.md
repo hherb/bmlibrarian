@@ -15,25 +15,33 @@ off new work. Longer-term structural items live in
   `fix/451-453-414-autostart-ci-recent`). `bml setup`'s Autostart step no
   longer replaces a login entry that names another configuration folder: it
   changes nothing and ends with a warning that names that folder and the
-  command that moves the entry (`other_folder_warning`;
-  `bml_pgserver::autostart::enabled_config_dir()` reads the folder back from
-  the plist, the systemd unit or the `Run` value). An entry for the same
-  folder with another program path is still replaced, as is an entry bml did
-  not write or a Linux unit that was never linked; `bml server autostart
-  enable` still replaces any entry. **Consequence:** a second configuration
-  folder set up while another has the entry gets no start at login until
-  that command is run. `rust.yml` has `permissions: contents: read` and
-  checkout pinned by SHA (the one `pgdist.yml` uses). The paper weight lab's
-  Recent Assessments list shows "[needs re-assessment]" in place of the
-  weight of an assessment the cache will not serve
-  (`get_recent_assessments(current_version, study_types)` returns
-  `reassess_reason`, the detail rows come in the same query, the reason is
-  the entry's tooltip). Verified: suite 5089 passed, 78 skipped; `cargo test
-  -- --include-ignored` 362 passed with pg_search; Linux and Windows (gnu)
+  command that moves the entry (`enable_unless_taken`, `left_alone_warning`;
+  `bml_pgserver::autostart::login_entry()` reads the folder back from the
+  plist, the systemd unit or the `Run` value as a `LoginEntry`). An entry
+  whose folder cannot be read (`Unreadable`: not written by bml, changed
+  since, or `reg query` output that is not UTF-8) is left alone with a
+  warning too. An entry for the same folder (compared after resolving
+  symlinks, `..` and case) with another program path is still replaced, as
+  is a Linux unit that was never linked; `bml server autostart enable` still
+  replaces any entry. **Consequence:** a second configuration folder set up
+  while another has the entry gets no start at login until that command is
+  run; on Windows a profile path with non-ASCII characters gets the "could
+  not be read" warning on every re-run of setup (#397). `rust.yml` has
+  `permissions: contents: read` and checkout pinned by SHA (the one
+  `pgdist.yml` uses). The paper weight lab's Recent Assessments list shows
+  "[needs re-assessment]" in place of the weight of an assessment the cache
+  will not serve (`get_recent_assessments(current_version, study_types)`
+  returns `reassess_reason`, the detail rows come in the same query, the
+  reason is the entry's tooltip; a row of another version is left out when
+  the paper has one of the current version). Selecting such an entry only
+  opens the paper; **Assess Paper Weight** runs the assessment, as the
+  tooltip says. Verified: suite 5090 passed, 79 skipped; `cargo test
+  -- --include-ignored` 366 passed with pg_search; Linux and Windows (gnu)
   clippy for `bml-pgserver` (cross-target, not run there); the new query run
   read-only on `knowledgebase` (117 assessments, 2 labelled). Not run: setup
   against a real login entry (this Mac has none), the Windows `reg query`
-  path, the lab window by hand.
+  path, the lab window by hand, and the live test
+  `test_recent_list_agrees_with_the_cache` (needs a writable dev database).
 
 - **Secret-save failures, browser cookies, #472** (2026-11-26, branch
   `fix/472-secret-save-cookie-scope`). `OpenAthensAuth._save_session()`

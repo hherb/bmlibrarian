@@ -23,6 +23,7 @@ from bmlibrarian.agents.paper_weight import (
     calculate_risk_of_bias_score,
     check_replication_status,
     get_cached_assessment,
+    get_recent_assessments,
     prepare_text_for_analysis,
     store_assessment,
 )
@@ -645,6 +646,19 @@ class TestDatabasePersistence:
         # Verify details were stored
         assert len(cached.study_design.details) > 0
         assert len(cached.sample_size.details) > 0
+
+    def test_recent_list_agrees_with_the_cache(self, db_agent, sample_result):
+        """Recent Assessments flags the stored assessment iff the cache refuses it (#414)."""
+        sample_result.assessed_at = datetime.now()
+        store_assessment(sample_result)
+        version = sample_result.assessor_version
+
+        listed = [r for r in get_recent_assessments(current_version=version)
+                  if r['document_id'] == sample_result.document_id]
+        served = get_cached_assessment(sample_result.document_id, version)
+
+        assert len(listed) == 1
+        assert (listed[0]['reassess_reason'] is None) == (served is not None)
 
     def test_cache_invalidation_on_version_change(self, db_agent, sample_result):
         """Test that cache is invalidated when version changes"""

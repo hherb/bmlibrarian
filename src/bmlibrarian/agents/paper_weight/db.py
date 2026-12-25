@@ -757,7 +757,9 @@ def get_recent_assessments(
     Args:
         limit: Maximum number of results to return
         current_version: The assessor version in use; an assessment of
-            another version gets a ``reassess_reason`` (default: not checked)
+            another version gets a ``reassess_reason``, or is left out when
+            the paper also has one of this version, which the cache serves
+            (default: not checked)
         study_types: Study types of the configured hierarchy, as for
             ``get_cached_assessment``
 
@@ -798,6 +800,9 @@ def get_recent_assessments(
                 """, (pubmed_source_id(db_manager), limit))
 
                 rows = cur.fetchall()
+                # Papers the current version has assessed: their older rows
+                # are history, not assessments waiting to be re-run
+                current = {row[0] for row in rows if row[6] == current_version}
                 return [
                     {
                         'document_id': row[0],
@@ -814,6 +819,7 @@ def get_recent_assessments(
                         ),
                     }
                     for row in rows
+                    if row[6] == current_version or row[0] not in current
                 ]
 
     except Exception as e:

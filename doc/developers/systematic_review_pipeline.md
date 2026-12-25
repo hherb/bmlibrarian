@@ -178,7 +178,9 @@ overwritten. `get_recent_assessments(current_version=…, study_types=…)`
 runs the same checks on the listed rows (their detail rows come in the same
 query) and returns the reason as `reassess_reason`; the paper weight lab's
 Recent Assessments list shows "[needs re-assessment]" for those in place of
-the stored weight (#414). `force_recompute` is passed on as
+the stored weight (#414). A row of another version is left out when the
+paper also has a row of the current version, which the cache serves.
+`force_recompute` is passed on as
 `force_reassess`. `ResultsCacheManager` has no paper-weight getter. Still
 served: a pre-#349 reply that lacked the `study_type` or `sample_size` key
 (it reads as "unknown" / "not reported"), one with every component but no
