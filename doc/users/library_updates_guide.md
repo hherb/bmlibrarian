@@ -132,7 +132,8 @@ configuration folder; Windows keeps no log, so use `bml library status`.
 Notes:
 
 - The entry runs the `bml` program you scheduled it with, so schedule from
-  the installed `bml`, not from a development build that may move.
+  the installed `bml`, not from a development build that may move. macOS:
+  a `bml` on a mounted disk image is refused.
 - macOS also checks when you log in (and right after you schedule), and
   runs a missed check when the Mac wakes from sleep.
 - On macOS, changing or removing the schedule stops a scheduled update that

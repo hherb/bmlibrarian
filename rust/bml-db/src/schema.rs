@@ -217,7 +217,7 @@ pub fn migrations() -> Vec<Migration> {
     ]
 }
 
-/// Why [`migrate`] could not finish; each message says what to do.
+/// Why [`migrate`] could not finish; each message says what to try.
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     /// Another session kept [`MIGRATION_LOCK_KEY`] for the whole wait.
@@ -227,7 +227,7 @@ pub enum MigrateError {
         waited: Duration,
     },
     /// The database failed, and it no longer belongs to the role bml uses.
-    #[error("{source}. The database {database} belongs to {owner}, but it must belong to {role}: as {owner} or a superuser, run `ALTER DATABASE \"{database}\" OWNER TO \"{role}\"`, then try again")]
+    #[error("{}. The database {database} belongs to {owner}, but it must belong to {role}: as a superuser, run `ALTER DATABASE \"{database}\" OWNER TO \"{role}\"`, then try again", without_full_stop(.source))]
     NotOwner {
         /// The database.
         database: String,
@@ -239,8 +239,14 @@ pub enum MigrateError {
         source: DbError,
     },
     /// The database failed.
-    #[error("{0}. Try again; finished updates are kept")]
+    #[error("{}. Try again; finished updates are kept", without_full_stop(.0))]
     Db(#[from] DbError),
+}
+
+/// `error`'s text for the start of a sentence that goes on: a server's DETAIL
+/// or HINT, which it may end with, has a full stop already.
+fn without_full_stop(error: &DbError) -> String {
+    error.to_string().trim_end_matches('.').to_owned()
 }
 
 /// Take [`MIGRATION_LOCK_KEY`] for this session, waiting at most `wait`.
@@ -314,10 +320,11 @@ fn explain(db: &mut dyn Db, source: DbError) -> MigrateError {
 /// # Errors
 ///
 /// [`MigrateError::Locked`] when another session keeps the lock for
-/// 2 minutes, else whatever the server reports. A failed BMLibrarian
-/// migration leaves neither its tables nor its version row; bmlib's
-/// `ensure_schema` runs statement by statement, so it can stop part way
-/// (re-running completes it).
+/// 2 minutes; [`MigrateError::NotOwner`] when the server reports an error and
+/// the database belongs to another role; else [`MigrateError::Db`]. A failed
+/// BMLibrarian migration leaves neither its tables nor its version row;
+/// bmlib's `ensure_schema` runs statement by statement, so it can stop part
+/// way (re-running completes it).
 pub fn migrate(db: &mut dyn Db) -> Result<usize, MigrateError> {
     migrate_within(db, LOCK_WAIT)
 }
@@ -383,5 +390,11 @@ mod tests {
     #[test]
     fn ddl_uses_embedding_dim() {
         assert!(vector_ddl().contains(&format!("halfvec({EMBEDDING_DIM})")));
+    }
+
+    #[test]
+    fn an_error_ending_in_a_hint_keeps_one_full_stop() {
+        let e = MigrateError::Db(DbError::Backend("disk full\nHINT: Free some.".into()));
+        assert!(e.to_string().contains("Free some. Try again"), "{e}");
     }
 }

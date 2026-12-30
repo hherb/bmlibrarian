@@ -126,7 +126,9 @@ fn failed_migration_rolls_back_and_releases_the_lock() {
     // it, then its lexical index (BM25 or tsvector) fails.
     a.batch_execute("CREATE TABLE chunks (id BIGSERIAL PRIMARY KEY, text INTEGER)")
         .unwrap();
-    assert!(migrate(&mut a).is_err());
+    // bml owns the database, so its owner is not blamed.
+    let e = migrate(&mut a).unwrap_err();
+    assert!(matches!(e, MigrateError::Db(_)), "{e}");
     let rolled_back: bool = a
         .query_one("SELECT to_regclass('publication_fulltext') IS NULL", &[])
         .unwrap()

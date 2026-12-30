@@ -20,7 +20,7 @@ through the `postgres` crate.
 | `init` | `init(&InitRequest, config_dir)`, the resumable setup; `connect(&ConnInfo)` (errors are `Connect`, naming role, database and address) |
 | `external` | Adopting an existing PG 18 (see "Existing servers") |
 | `autostart` | LaunchAgent / `systemd --user` / HKCU `Run` renderers, `enable` / `disable` |
-| `login_program` | `check_stays(exe)`: macOS only, refuses (`TemporaryProgram`) a program on a read-only volume under `/Volumes` (a mounted DMG) or in an `AppTranslocation` folder, as its path is gone by the next login (#467) |
+| `login_program` | `check_stays(exe)`: macOS only, refuses (`TemporaryProgram`) a program on a read-only volume under `/Volumes` (a mounted DMG) or in an `AppTranslocation` folder, also through a symlink, as its path is gone by the next login (#467) |
 | `error` | `PgServerError`; database errors show the server's message, detail, `SQLSTATE` and hint |
 
 `bml-cli` (the `bml` binary) maps `bml server …` onto these functions.

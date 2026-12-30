@@ -526,7 +526,7 @@ fn autostart(
 /// # Errors
 ///
 /// None is given and this program's own path cannot be found, or the program
-/// will not stay where it is (a mounted disk image).
+/// will not stay where it is (a mounted disk image or App Translocation).
 pub(crate) fn login_program(plan: &SetupPlan) -> Result<PathBuf, SetupError> {
     let program = match &plan.login_program {
         Some(program) => program.clone(),

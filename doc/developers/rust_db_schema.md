@@ -41,8 +41,8 @@ plan: `docs/superpowers/plans/2026-11-13-bml-db-schema.md`.
    in `schema_version` and runs each migration in one transaction.
 4. Releases the lock, also on error. Returns the number of changes: the
    BMLibrarian migrations applied plus the bmlib columns step 2 added to
-   tables already there, so setup reports "already in place" only when
-   nothing changed.
+   tables already there, so setup does not report "already in place" after
+   adding one. New tables or indexes from a newer bmlib are not counted.
 
 Migrations are Rust closures that run one statement per `execute` call.
 bmlib's SQL splitter knows no `$$` blocks, and choices such as BM25 or tsvector
@@ -56,7 +56,9 @@ bml always creates the database itself (`CREATE DATABASE … OWNER bml_app`):
 database or `bml_app` role (`NameTaken`). A database whose owner was changed
 by hand afterwards makes `migrate` fail with "permission denied for schema
 public"; `MigrateError::NotOwner` then names the owner and gives the `ALTER
-DATABASE … OWNER TO` that puts it right.
+DATABASE … OWNER TO` that puts it right. Only a superuser can run it (for
+a private server the admin in `bml-admin.env`): PostgreSQL wants the old
+owner to be a member of `bml_app` too.
 
 ## Migration 1: `library_tables`
 

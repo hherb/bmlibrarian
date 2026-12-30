@@ -146,10 +146,11 @@ too, for library callers (the postgres crate cannot resolve them). `needs_pg_sea
   they are (`<config>/pgdata`). The Library step runs `ensure_library`
   (creates `documents/`, saves the record if none), then connects with
   `bml.env` (as `bml_app`) and runs `bml_db::migrate`; `Installed` when the
-  folder or record was created or a BMLibrarian migration was applied. No
-  `bml.env` or a refused connection is a `Failed` outcome naming `bml
-  setup`, plus `bml server start` for a private server (an existing server
-  is told to start its PostgreSQL).
+  folder or record was created, a BMLibrarian migration was applied, or a
+  bmlib column was added to an existing table. No `bml.env` or a refused
+  connection is a `Failed` outcome naming `bml setup`, plus `bml server
+  start` for a private server (an existing server is told to start its
+  PostgreSQL).
 
 ## Not verified
 

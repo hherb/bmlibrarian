@@ -44,15 +44,7 @@ struct App {
 /// The screen to open on (`welcome`, `move` or `search`).
 #[tauri::command]
 fn start_screen(app: State<'_, App>) -> StartScreen {
-    let screen = state::start_screen(&app.config_dir);
-    let stays = std::env::current_exe().map_or(true, |exe| {
-        bml_pgserver::login_program::check_stays(&exe).is_ok()
-    });
-    if stays {
-        screen
-    } else {
-        state::from_temporary_place(screen)
-    }
+    state::opening_screen(&app.config_dir, std::env::current_exe().ok().as_deref())
 }
 
 /// The best papers for `query` (empty for a blank query).
@@ -276,9 +268,14 @@ async fn topic_counts() -> Vec<setup_view::TopicCount> {
     )
 }
 
-/// Make the new, empty library topic `id`'s library.
+/// Make the new, empty library topic `id`'s library. Refused from a disk
+/// image, whose `bml` cannot be scheduled: the choice is offered only once, so
+/// it waits for the installed app.
 #[tauri::command]
 async fn choose_topic(app: State<'_, App>, id: String) -> Result<(), String> {
+    if let Ok(exe) = std::env::current_exe() {
+        bml_pgserver::login_program::check_stays(&exe).map_err(|e| format!("{e}."))?;
+    }
     let config_dir = app.config_dir.clone();
     // On a plain thread: the `postgres` client panics on Tauri's runtime.
     std::thread::spawn(move || -> Result<(), String> {

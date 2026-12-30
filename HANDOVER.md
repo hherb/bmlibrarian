@@ -15,19 +15,21 @@ off new work. Longer-term structural items live in
   `bml_pgserver::login_program::check_stays` refuses a program on a read-only
   volume under `/Volumes` (a mounted DMG) or in an `AppTranslocation` folder;
   `autostart::enable`, `schedule_updates` and setup's Autostart step call it
-  before they change anything. With nothing set up yet, the app started from
-  such a place opens on a "Move BMLibrarian to Applications first" screen.
+  before they change anything. With setup not finished, the app started from
+  such a place opens on a "Move BMLibrarian to Applications first" screen, and
+  it refuses to choose a topic there.
   `bml_db::migrate` waits at most 2 minutes for another session's migration
   (`MigrateError::Locked`; it waited forever), names the owner and the `ALTER
   DATABASE` to run when the database no longer belongs to `bml_app`
   (`NotOwner`), and counts restored bmlib columns as changes, so setup no
   longer says "already in place" after adding one. #424 item 4 (non-ASCII data
   folder) was already covered by `bml-pgserver/tests/init.rs`. **Limits:** an
-  app moved after setup keeps its old login entries until the two commands in
+  app moved after setup, or set up from the image by an earlier build, keeps
+  its old login entries until the two commands in
   `doc/users/bmlibrarian_app_guide.md` ("Installing") are run, as the app
   itself has no way to run setup again; a volume mounted `nobrowse` is not
   recognised. Verified: suite 5090 passed, 79 skipped; `cargo test --
-  --include-ignored` 374 passed with pg_search, plus 26 for `bml-app`; the
+  --include-ignored` 378 passed with pg_search, plus 27 for `bml-app`; the
   check refuses a program run from a real mounted DMG. Not run: the new screen
   in the app window, a translocated app, setup from the DMG.
 
@@ -403,8 +405,8 @@ value — pick one, or pull an item from ROADMAP.md:
   3. bmlib is pinned by git rev; move to a tagged release (or crates.io,
      #401) once one contains #760 and #770 (v0.13.0 has neither).
   `bml-pgserver` leftovers: #397 (needs Windows), #399 (owner decision on a
-  port taken after init); bml-library: #430, #433, #469. The 2026-11-13 repo audit
-  issues (#434–#453) are all fixed.
+  port taken after init); bml-library: #430, #433, #469. The 2026-11-13 repo
+  audit issues (#434–#453) are all fixed.
 
 - Remaining citation rejections: 10 of the 106 #303 pairs are below the
   similarity threshold (long multi-sentence quotes that drift). Known sentence-bounds misses: lost text with a single
@@ -446,7 +448,7 @@ have drifted since the 2026-07-19 review. Full details, including the
 ### Verify
 
 - **The full suite is green** since PR #336: `QT_QPA_PLATFORM=offscreen uv
-  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-12-26:
+  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-12-31:
   **5090 passed, 79 skipped** in about 3 min (hermetic since #334;
   add `--run-live` for the live tests, which read the configured database). Without
   `offscreen`, `test_annotation_widget.py::...::test_explanation_field_typing`
@@ -460,7 +462,7 @@ have drifted since the 2026-07-19 review. Full details, including the
   compare to your tree (normalize away line numbers).
 - Rust: `cd rust && cargo test`; with a real PG18 (and pg_search for the BM25
   branch) add `-- --include-ignored` (env vars in CLAUDE.md, memory
-  `reference-local-pg18-bindir`): 374 passed on 2026-12-26 with pg_search.
+  `reference-local-pg18-bindir`): 378 passed on 2026-12-31 with pg_search.
   The first build
   compiles llama.cpp and MuPDF (about 1.5 min on the owner's Mac).
 - `uv run python bmlibrarian_cli.py --quick` still runs end-to-end for a

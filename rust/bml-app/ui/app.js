@@ -37,6 +37,8 @@ const PASSAGE_CHARS = 420;
 
 const $ = (id) => document.getElementById(id);
 let updateRunning = false;
+/** Whether a timed refresh of the counts has not answered yet. */
+let countsPending = false;
 
 /** The text of a result card, built without HTML injection. */
 function resultCard(hit) {
@@ -72,7 +74,8 @@ async function runSearch(event) {
       ? `${hits.length} papers, best match first.`
       : "No papers match yet.";
   } catch (error) {
-    $("search-status").textContent = "";
+    // On the screen too: a toast fades before a long message is read.
+    $("search-status").textContent = String(error);
     toast(String(error), "bad");
   }
 }
@@ -284,8 +287,13 @@ function wire() {
   });
   // Screen 5's counts move whoever runs the update (this window, or a
   // scheduled one in the background).
-  setInterval(() => {
-    if (updateRunning || !$("screen-building").hidden) refreshCounts();
+  setInterval(async () => {
+    // One at a time: they share the search's thread, so a slow database would
+    // otherwise pile them up in front of the next search.
+    if (countsPending || !(updateRunning || !$("screen-building").hidden)) return;
+    countsPending = true;
+    await refreshCounts(); // never throws
+    countsPending = false;
   }, COUNTS_EVERY_MS);
 }
 

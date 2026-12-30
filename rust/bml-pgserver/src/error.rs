@@ -159,9 +159,9 @@ pub enum PgServerError {
         /// Why loading it again failed.
         source: Box<PgServerError>,
     },
-    /// The program to run at login is on a disk image or in a temporary
-    /// place, so its path would be gone by then.
-    #[error("{program} is on a disk image or in a temporary place, so it cannot be started at login: it is gone once the image is closed. Drag BMLibrarian to Applications, open it from there and run setup again")]
+    /// The program to run at login or on a schedule is on a disk image or in
+    /// a temporary place, so its path would be gone by then.
+    #[error("{program} is on a disk image or in a temporary place, so BMLibrarian could not be started from it later. Drag BMLibrarian to Applications and do this again with that copy")]
     TemporaryProgram {
         /// The program.
         program: PathBuf,

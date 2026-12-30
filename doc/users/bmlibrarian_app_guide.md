@@ -14,8 +14,9 @@ log in and the library keeps itself up to date. Started from the open disk
 image (or, just after a download, from a temporary place macOS picked), the
 app asks you to move it first instead of setting up.
 
-If you move the app after setup, tell your Mac where it is now by running
-this in Terminal (with the app's new place, if it is not Applications):
+If you move the app after setup, or an earlier version was set up from the
+open disk image, tell your Mac where it is now by running this in Terminal
+(with the app's new place, if it is not Applications):
 
 ```bash
 /Applications/BMLibrarian.app/Contents/MacOS/bml server autostart enable
