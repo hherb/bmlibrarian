@@ -25,6 +25,7 @@ use crate::control::run;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use crate::error::file_error;
 use crate::error::PgServerError;
+use crate::login_program::check_stays;
 
 /// The LaunchAgent label (macOS).
 pub const LAUNCH_AGENT_LABEL: &str = "org.bmlibrarian.pgserver";
@@ -348,7 +349,13 @@ pub(crate) fn undo_on_failure(
 }
 
 /// Start the server at every login of this user (on macOS, also now).
+///
+/// # Errors
+///
+/// `exe` will not stay where it is ([`check_stays`]), or the login entry
+/// could not be written or loaded.
 pub fn enable(exe: &Path, config_dir: &Path) -> Result<(), PgServerError> {
+    check_stays(exe)?;
     #[cfg(target_os = "macos")]
     {
         let plist = launch_agent_path(LAUNCH_AGENT_LABEL)?;

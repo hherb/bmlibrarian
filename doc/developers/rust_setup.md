@@ -146,10 +146,11 @@ too, for library callers (the postgres crate cannot resolve them). `needs_pg_sea
   they are (`<config>/pgdata`). The Library step runs `ensure_library`
   (creates `documents/`, saves the record if none), then connects with
   `bml.env` (as `bml_app`) and runs `bml_db::migrate`; `Installed` when the
-  folder or record was created or a BMLibrarian migration was applied. No
-  `bml.env` or a refused connection is a `Failed` outcome naming `bml
-  setup`, plus `bml server start` for a private server (an existing server
-  is told to start its PostgreSQL).
+  folder or record was created, a BMLibrarian migration was applied, or a
+  bmlib column was added to an existing table. No `bml.env` or a refused
+  connection is a `Failed` outcome naming `bml setup`, plus `bml server
+  start` for a private server (an existing server is told to start its
+  PostgreSQL).
 
 ## Not verified
 
@@ -170,6 +171,9 @@ integration job against a real PG18.
 `bml setup` enables autostart by default and the login entry records the
 running executable's path. Run it from an installed `bml`, not `cargo run`
 (whose binary lives in `target/`); with `cargo run` pass `--skip autostart`.
+On macOS the step fails when that program is on a mounted disk image or
+translocated (`bml_pgserver::login_program::check_stays`, #467), also when the
+login entry already names it.
 
 There is one login entry per user. The step replaces an entry for the same
 configuration folder (a moved `bml`; folders are compared after resolving

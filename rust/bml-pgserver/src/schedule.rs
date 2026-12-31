@@ -32,6 +32,7 @@ use crate::control::run;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::error::file_error;
 use crate::error::PgServerError;
+use crate::login_program::check_stays;
 
 /// The LaunchAgent label (macOS).
 pub const UPDATE_AGENT_LABEL: &str = "org.bmlibrarian.library-update";
@@ -158,14 +159,16 @@ pub fn windows_task_command(exe: &Path, config_dir: &Path, days: u32) -> String 
 ///
 /// # Errors
 ///
-/// `days` is 0, or the scheduler refused the entry; a failed macOS re-schedule
-/// puts the old entry back.
+/// `days` is 0, `exe` will not stay where it is ([`check_stays`]), or the
+/// scheduler refused the entry; a failed macOS re-schedule puts the old entry
+/// back.
 pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), PgServerError> {
     if days == 0 {
         return Err(PgServerError::Io(std::io::Error::other(
             "updates cannot be scheduled every 0 days",
         )));
     }
+    check_stays(exe)?;
     #[cfg(target_os = "macos")]
     {
         let plist = launch_agent_path(UPDATE_AGENT_LABEL)?;

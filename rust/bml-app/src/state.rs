@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use bml_db::library::load_library;
+use bml_pgserver::login_program::check_stays;
 use bml_pgserver::state::{resolve_config_dir, CONFIG_DIR_ENV};
 use bml_setup::gguf_path;
 use serde::Serialize;
@@ -15,6 +16,10 @@ use serde::Serialize;
 pub enum StartScreen {
     /// Nothing set up yet: the wizard's first screen.
     Welcome,
+    /// Setup has not finished, and the app runs from a disk image or a
+    /// temporary place: ask to move it to Applications, as setup records where
+    /// it is (#467).
+    Move,
     /// Setup reached its last step (a library is recorded and the embedding
     /// model is in place): straight to search (spec: re-opening after setup
     /// goes to screen 6), or to topic choice when none is chosen yet
@@ -61,6 +66,18 @@ pub fn start_screen(config_dir: &Path) -> StartScreen {
     }
 }
 
+/// [`start_screen`] for the app running as `exe` (`None`: unknown), with
+/// [`StartScreen::Move`] in place of the wizard when `exe` will not stay there.
+#[must_use]
+pub fn opening_screen(config_dir: &Path, exe: Option<&Path>) -> StartScreen {
+    match start_screen(config_dir) {
+        StartScreen::Welcome if exe.is_some_and(|exe| check_stays(exe).is_err()) => {
+            StartScreen::Move
+        }
+        screen => screen,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +110,43 @@ mod tests {
         assert_eq!(start_screen(cfg.path()), StartScreen::Welcome);
     }
 
+    /// Make `cfg` look like a finished setup.
+    fn finish_setup(cfg: &Path) {
+        let library = Library {
+            dir: cfg.join("library"),
+        };
+        ensure_library(cfg, &library).unwrap();
+        let gguf = gguf_path(cfg);
+        std::fs::create_dir_all(gguf.parent().unwrap()).unwrap();
+        std::fs::write(&gguf, b"").unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn setup_from_a_temporary_place_asks_to_move_the_app_first() {
+        let temporary = Path::new("/private/var/folders/T/AppTranslocation/1/d/B.app/bml-app");
+        let cfg = tempfile::tempdir().unwrap();
+        let opens = |exe: &Path| opening_screen(cfg.path(), Some(exe));
+        assert_eq!(opens(temporary), StartScreen::Move);
+        assert_eq!(
+            opens(&std::env::current_exe().unwrap()),
+            StartScreen::Welcome
+        );
+        // Set up already: searching works from anywhere.
+        finish_setup(cfg.path());
+        assert_eq!(opens(temporary), StartScreen::Search);
+    }
+
+    #[test]
+    fn every_start_screen_is_in_the_page() {
+        let html = include_str!("../ui/index.html");
+        for screen in [StartScreen::Welcome, StartScreen::Move, StartScreen::Search] {
+            let name = serde_json::to_value(screen).unwrap();
+            let id = format!("id=\"screen-{}\"", name.as_str().unwrap());
+            assert!(html.contains(&id), "index.html has no {id}");
+        }
+    }
+
     #[test]
     fn finished_setup_starts_at_search() {
         let cfg = tempfile::tempdir().unwrap();
@@ -102,9 +156,7 @@ mod tests {
         ensure_library(cfg.path(), &library).unwrap();
         // Library recorded, model not yet downloaded: setup stopped midway.
         assert_eq!(start_screen(cfg.path()), StartScreen::Welcome);
-        let gguf = gguf_path(cfg.path());
-        std::fs::create_dir_all(gguf.parent().unwrap()).unwrap();
-        std::fs::write(&gguf, b"").unwrap();
+        finish_setup(cfg.path());
         assert_eq!(start_screen(cfg.path()), StartScreen::Search);
     }
 

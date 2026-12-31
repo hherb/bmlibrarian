@@ -113,8 +113,8 @@ pub enum LibraryCliError {
     #[error("could not take the library's update lock: {0}")]
     Lock(std::io::Error),
     /// Updating the schema failed.
-    #[error("updating the library's database failed: {0}. Run the command again; finished updates are kept.")]
-    Migrate(bmlib::db::DbError),
+    #[error("updating the library's database failed: {0}.")]
+    Migrate(bml_db::MigrateError),
     /// A status query failed.
     #[error(transparent)]
     Pipeline(#[from] bml_library::PipelineError),

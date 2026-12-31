@@ -57,7 +57,7 @@ pub fn open_db(config_dir: &Path) -> Result<Client, String> {
     let mut db =
         connect(&info).map_err(|e| format!("the library's database cannot be reached: {e}"))?;
     bml_db::migrate(&mut db)
-        .map_err(|e| format!("the library's database could not be brought up to date: {e}"))?;
+        .map_err(|e| format!("the library's database could not be brought up to date: {e}."))?;
     Ok(db)
 }
 
