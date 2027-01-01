@@ -10,61 +10,49 @@ off new work. Longer-term structural items live in
 
 ## Recently landed (context)
 
-- **Login items from a disk image #467, `migrate` follow-ups #424**
-  (2026-12-26, branch `fix/467-424-dmg-login-item-schema-lock`). macOS only:
-  `bml_pgserver::login_program::check_stays` refuses a program on a read-only
-  volume under `/Volumes` (a mounted DMG) or in an `AppTranslocation` folder;
-  `autostart::enable`, `schedule_updates` and setup's Autostart step call it
-  before they change anything. With setup not finished, the app started from
-  such a place opens on a "Move BMLibrarian to Applications first" screen, and
-  it refuses to choose a topic there.
-  `bml_db::migrate` waits at most 2 minutes for another session's migration
-  (`MigrateError::Locked`; it waited forever), names the owner and the `ALTER
-  DATABASE` to run when the database no longer belongs to `bml_app`
-  (`NotOwner`), and counts restored bmlib columns as changes, so setup no
-  longer says "already in place" after adding one. #424 item 4 (non-ASCII data
-  folder) was already covered by `bml-pgserver/tests/init.rs`. **Limits:** an
-  app moved after setup, or set up from the image by an earlier build, keeps
-  its old login entries until the two commands in
-  `doc/users/bmlibrarian_app_guide.md` ("Installing") are run, as the app
-  itself has no way to run setup again; a volume mounted `nobrowse` is not
-  recognised. Verified: suite 5090 passed, 79 skipped; `cargo test --
-  --include-ignored` 378 passed with pg_search, plus 27 for `bml-app`; the
-  check refuses a program run from a real mounted DMG. Not run: the new screen
-  in the app window, a translocated app, setup from the DMG.
+- **Full-text backlog in slices #430, Linux schedule undo #433**
+  (2027-01-01, branch `fix/430-433-backlog-slices-schedule-undo`). A medRxiv
+  update runs full text in 30-minute slices (`FULLTEXT_SLICE`), indexes after
+  each, and syncs the new days' metadata once the UTC date has changed, so a
+  backlog of weeks no longer holds up searchable full text or new papers.
+  Slices share one `PoliteClient` (the 30 s hold between them); a later run's
+  day/paper errors replace the earlier ones, so what succeeded in the end
+  does not fail the update. A scheduled update (`--if-older-than`) waits up to
+  2 minutes for the database (macOS login race). Also: the index counts
+  survive `MAX_FAILURES_IN_A_ROW`, a cache file that cannot be deleted stays
+  queued, `--from` is remembered with `--skip metadata`, and the Linux
+  schedule undo and `manual` remove a dangling `timers.target.wants` link.
+  **Left on #430:** the PDF extraction deadline in the fetch phase (a bmlib
+  change, Python and Rust) and no backoff after a metadata 429 (the next day's
+  run is the wait). **Limits:** once an index run has given up (3 new
+  failures in a row), the same update indexes nothing more. Verified: suite
+  5090 passed, 79 skipped; `cargo test -- --include-ignored` 387 passed with
+  pg_search, plus 27 for `bml-app`. Not run: a real backlog, a real login,
+  `systemd --user` (cross-target clippy for Linux and Windows only).
+
+- **Login items from a disk image #467, `migrate` follow-ups #424** (PR #488,
+  2026-12-26; details in git history). macOS: `login_program::check_stays`
+  refuses a `bml` on a mounted disk image or in an `AppTranslocation` folder,
+  and the app asks to be moved to Applications first. `bml_db::migrate` waits
+  at most 2 minutes for another session (`MigrateError::Locked`) and names the
+  owner when the database is not `bml_app`'s (`NotOwner`). **Limits:** an app
+  moved after setup, or set up from the image by an earlier build, keeps its
+  old login entries until the two commands in
+  `doc/users/bmlibrarian_app_guide.md` ("Installing") are run; a volume
+  mounted `nobrowse` is not recognised. Not run: the new screen in the app
+  window, a translocated app, setup from the DMG.
 
 - **Autostart entry of another folder #451, rust.yml #453, Recent
-  Assessments #414** (2026-12-25, branch
-  `fix/451-453-414-autostart-ci-recent`). `bml setup`'s Autostart step no
-  longer replaces a login entry that names another configuration folder: it
-  changes nothing and ends with a warning that names that folder and the
-  command that moves the entry (`enable_unless_taken`, `left_alone_warning`;
-  `bml_pgserver::autostart::login_entry()` reads the folder back from the
-  plist, the systemd unit or the `Run` value as a `LoginEntry`). An entry
-  whose folder cannot be read (`Unreadable`: not written by bml, changed
-  since, or `reg query` output that is not UTF-8) is left alone with a
-  warning too. An entry for the same folder (compared after resolving
-  symlinks, `..` and case) with another program path is still replaced, as
-  is a Linux unit that was never linked; `bml server autostart enable` still
-  replaces any entry. **Consequence:** a second configuration folder set up
-  while another has the entry gets no start at login until that command is
-  run; on Windows a profile path with non-ASCII characters gets the "could
-  not be read" warning on every re-run of setup (#397). `rust.yml` has
-  `permissions: contents: read` and checkout pinned by SHA (the one
-  `pgdist.yml` uses). The paper weight lab's Recent Assessments list shows
-  "[needs re-assessment]" in place of the weight of an assessment the cache
-  will not serve (`get_recent_assessments(current_version, study_types)`
-  returns `reassess_reason`, the detail rows come in the same query, the
-  reason is the entry's tooltip; a row of another version is left out when
-  the paper has one of the current version). Selecting such an entry only
-  opens the paper; **Assess Paper Weight** runs the assessment, as the
-  tooltip says. Verified: suite 5090 passed, 79 skipped; `cargo test
-  -- --include-ignored` 366 passed with pg_search; Linux and Windows (gnu)
-  clippy for `bml-pgserver` (cross-target, not run there); the new query run
-  read-only on `knowledgebase` (117 assessments, 2 labelled). Not run: setup
-  against a real login entry (this Mac has none), the Windows `reg query`
-  path, the lab window by hand, and the live test
-  `test_recent_list_agrees_with_the_cache` (needs a writable dev database).
+  Assessments #414** (PR #487, 2026-12-25; details in git history). `bml
+  setup` leaves a login entry that names another configuration folder, or
+  cannot be read, alone with a warning; `bml server autostart enable` still
+  replaces any entry. So a second configuration folder gets no start at login
+  until that command is run, and on Windows a non-ASCII profile path gets the
+  warning on every re-run (#397). The paper weight lab marks assessments the
+  cache will not serve "[needs re-assessment]". Not run: setup against a real
+  login entry, the Windows `reg query` path, the lab window by hand, the live
+  test `test_recent_list_agrees_with_the_cache` (needs a writable dev
+  database).
 
 - **Secret-save failures, browser cookies, #472** (2026-11-26, branch
   `fix/472-secret-save-cookie-scope`). `OpenAthensAuth._save_session()`
@@ -240,10 +228,10 @@ off new work. Longer-term structural items live in
   keeps `[profile.dev.package.mupdf-sys] opt-level = 2` (MSVC runtime clash
   with llama.cpp). Design details and review fixes:
   `doc/developers/library_pipeline.md`, `doc/users/library_updates_guide.md`.
-  Deferred: #430 (#428 since fixed). **Finding:** medRxiv JATS `<body>` often
-  holds only `<supplementary-material>`, so the PDF is fetched; the plan's "28
-  of 30 JATS" counted downloads, not article text. Not run: Linux/Windows
-  schedulers (cross-target clippy only).
+  Deferred: #430 (mostly fixed 2027-01-01). **Finding:** medRxiv JATS
+  `<body>` often holds only `<supplementary-material>`, so the PDF is
+  fetched; the plan's "28 of 30 JATS" counted downloads, not article text.
+  Not run: Linux/Windows schedulers (cross-target clippy only).
 
 - **`bml-db` + schema, piece 2 of the installer milestone** (2026-11-13,
   plan `docs/superpowers/plans/2026-11-13-bml-db-schema.md`; owner
@@ -405,8 +393,8 @@ value — pick one, or pull an item from ROADMAP.md:
   3. bmlib is pinned by git rev; move to a tagged release (or crates.io,
      #401) once one contains #760 and #770 (v0.13.0 has neither).
   `bml-pgserver` leftovers: #397 (needs Windows), #399 (owner decision on a
-  port taken after init); bml-library: #430, #433, #469. The 2026-11-13 repo
-  audit issues (#434–#453) are all fixed.
+  port taken after init); bml-library: #430 (PDF deadline), #469. The
+  2026-11-13 repo audit issues (#434–#453) are all fixed.
 
 - Remaining citation rejections: 10 of the 106 #303 pairs are below the
   similarity threshold (long multi-sentence quotes that drift). Known sentence-bounds misses: lost text with a single
@@ -448,7 +436,7 @@ have drifted since the 2026-07-19 review. Full details, including the
 ### Verify
 
 - **The full suite is green** since PR #336: `QT_QPA_PLATFORM=offscreen uv
-  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2026-12-31:
+  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2027-01-01:
   **5090 passed, 79 skipped** in about 3 min (hermetic since #334;
   add `--run-live` for the live tests, which read the configured database). Without
   `offscreen`, `test_annotation_widget.py::...::test_explanation_field_typing`
@@ -462,7 +450,7 @@ have drifted since the 2026-07-19 review. Full details, including the
   compare to your tree (normalize away line numbers).
 - Rust: `cd rust && cargo test`; with a real PG18 (and pg_search for the BM25
   branch) add `-- --include-ignored` (env vars in CLAUDE.md, memory
-  `reference-local-pg18-bindir`): 378 passed on 2026-12-31 with pg_search.
+  `reference-local-pg18-bindir`): 387 passed on 2027-01-01 with pg_search.
   The first build
   compiles llama.cpp and MuPDF (about 1.5 min on the owner's Mac).
 - `uv run python bmlibrarian_cli.py --quick` still runs end-to-end for a

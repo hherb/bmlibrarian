@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bml_db::library::{load_library, Library};
 use bml_library::fulltext::FulltextEnd;
@@ -63,6 +64,13 @@ pub enum LibraryCommand {
 
 /// The longest schedule interval accepted, in days.
 pub const MAX_SCHEDULE_DAYS: u32 = 365;
+
+/// How long a scheduled update waits for the database to answer: at login it
+/// may start before the server's own login entry has the server up (launchd
+/// starts them in no order).
+const SCHEDULED_CONNECT_WAIT: Duration = Duration::from_secs(2 * 60);
+/// The pause between two of its tries.
+const CONNECT_RETRY_PAUSE: Duration = Duration::from_secs(2);
 
 /// `bml library schedule …`.
 #[derive(Subcommand)]
@@ -172,15 +180,35 @@ fn schedule(when: ScheduleWhen, config_dir: &Path) -> Result<ExitCode, LibraryCl
     Ok(ExitCode::from(EXIT_HEALTHY))
 }
 
-/// The library's database connection, or the exit code to return.
-pub(crate) fn database(config_dir: &Path) -> Result<Result<Client, ExitCode>, LibraryCliError> {
+/// Run `attempt` until it succeeds, pausing `pause` between tries; once `wait`
+/// has passed, its last error.
+fn try_for<T, E>(
+    wait: Duration,
+    pause: Duration,
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let started = Instant::now();
+    loop {
+        match attempt() {
+            Err(_) if started.elapsed() < wait => std::thread::sleep(pause),
+            result => return result,
+        }
+    }
+}
+
+/// The library's database connection, or the exit code to return, after
+/// waiting up to `wait` for the database to answer.
+pub(crate) fn database(
+    config_dir: &Path,
+    wait: Duration,
+) -> Result<Result<Client, ExitCode>, LibraryCliError> {
     let Some(info) = read_conn_info(&config_dir.join(APP_ENV_FILE_NAME))
         .map_err(bml_pgserver::error::PgServerError::from)?
     else {
         eprintln!("No database is set up yet. Run `bml setup` first.");
         return Ok(Err(ExitCode::from(EXIT_NOT_SET_UP)));
     };
-    match connect(&info) {
+    match try_for(wait, CONNECT_RETRY_PAUSE, || connect(&info)) {
         Ok(client) => Ok(Ok(client)),
         Err(e) => {
             eprintln!("error: {e}. Is the database running? Try `bml server start`.");
@@ -201,7 +229,9 @@ fn update(
         say!("An update is already running; this one stops (run it again later).");
         return Ok(ExitCode::from(EXIT_STOPPED_EARLY));
     };
-    let mut db = match database(config_dir)? {
+    // Only a scheduler passes --if-older-than; a person is told at once.
+    let wait = if_older_than.map_or(Duration::ZERO, |_| SCHEDULED_CONNECT_WAIT);
+    let mut db = match database(config_dir, wait)? {
         Ok(db) => db,
         Err(code) => return Ok(code),
     };
@@ -281,7 +311,9 @@ fn summarise(report: &UpdateReport) {
         );
         match &f.end {
             FulltextEnd::Done => {}
-            FulltextEnd::Stopped => say!("  Stopped; run again to carry on."),
+            FulltextEnd::Stopped | FulltextEnd::SliceOver => {
+                say!("  Stopped; run again to carry on.");
+            }
             FulltextEnd::NoNetwork => {
                 say!(
                     "  No answer from the server several times; check the internet and run again."
@@ -333,7 +365,7 @@ fn source_line(source: &LibrarySource) -> String {
 }
 
 fn status(library: &Library, config_dir: &Path) -> Result<ExitCode, LibraryCliError> {
-    let mut db = match database(config_dir)? {
+    let mut db = match database(config_dir, Duration::ZERO)? {
         Ok(db) => db,
         Err(code) => return Ok(code),
     };
@@ -389,6 +421,28 @@ fn status(library: &Library, config_dir: &Path) -> Result<ExitCode, LibraryCliEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scheduled_run_tries_again_until_the_database_answers() {
+        let mut tries = 0;
+        let mut up_at_the_third = || {
+            tries += 1;
+            if tries == 3 {
+                Ok(tries)
+            } else {
+                Err("refused")
+            }
+        };
+        let wait = Duration::from_secs(60);
+        assert_eq!(try_for(wait, Duration::ZERO, &mut up_at_the_third), Ok(3));
+        // No wait: one try.
+        let mut tries = 0;
+        let down = try_for(Duration::ZERO, Duration::ZERO, || {
+            tries += 1;
+            Err::<(), _>("refused")
+        });
+        assert_eq!((down, tries), (Err("refused"), 1));
+    }
 
     #[test]
     fn source_line_names_the_topic_or_medrxiv() {

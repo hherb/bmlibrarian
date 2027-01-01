@@ -12,16 +12,16 @@
 //! because no row names it.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bml_db::{CACHE_DELETIONS, LIBRARY_STATE, PUBLICATION_FULLTEXT, PUBLICATION_INDEX};
 use bmlib::db::{execute, fetch_all, fetch_one, Db, Row, Value};
 use bmlib::fulltext::cache::{safe_filename, sanitize_identifier, FullTextCache};
 use bmlib::fulltext::service::{FullTextError, FullTextRequest, FullTextService};
 use bmlib::fulltext::{ContentKind, FullTextResult, FullTextSourceEntry, MupdfPdfExtractor};
-use bmlib::publications::fetchers::HttpClient;
 
 use crate::polite_client::{PoliteClient, RequestOutcome, RequestRecord};
 use crate::{FulltextSource, Phase, PipelineError, Progress};
@@ -256,6 +256,10 @@ pub enum FulltextEnd {
     Done,
     /// `stop` was set; the paper in flight was finished first.
     Stopped,
+    /// The slice given to [`run`] is over; papers may still be due. A medRxiv
+    /// update indexes what arrived and runs the next slice, so its own report
+    /// never ends this way.
+    SliceOver,
     /// medRxiv answered 429; the phase is skipped until the time given.
     RateLimited {
         /// When the phase may run again (database time, as text).
@@ -288,8 +292,9 @@ pub struct FulltextReport {
 }
 
 impl FulltextReport {
-    /// Fold another run's report into this one (a topic library's rounds).
-    /// An end other than [`FulltextEnd::Done`] is kept.
+    /// Fold a later run's report into this one (a topic library's rounds, a
+    /// medRxiv library's slices). Each run looks at every paper due, so how
+    /// the later one ended is how the phase ended.
     pub fn add(&mut self, other: FulltextReport) {
         self.tried += other.tried;
         self.jats += other.jats;
@@ -298,9 +303,7 @@ impl FulltextReport {
         self.lasting += other.lasting;
         self.passing += other.passing;
         self.old_files_removed += other.old_files_removed;
-        if other.end != FulltextEnd::Done {
-            self.end = other.end;
-        }
+        self.end = other.end;
     }
 }
 
@@ -568,12 +571,7 @@ fn secs(d: Duration) -> i64 {
 #[must_use]
 pub fn unreferenced_cache_keys(cache: &FullTextCache, known: &HashSet<String>) -> Vec<String> {
     let mut orphans = std::collections::BTreeSet::new();
-    for (dir, ext) in [
-        (cache.html_dir(), "html"),
-        (cache.abstract_dir(), "html"),
-        (cache.jats_dir(), "xml"),
-        (cache.pdf_dir(), "pdf"),
-    ] {
+    for (dir, ext) in entry_dirs(cache) {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -757,8 +755,30 @@ pub fn queue_cache_deletion(db: &mut dyn Db, key: &str) -> Result<(), PipelineEr
     Ok(())
 }
 
+/// The folders of `cache` that hold entries, each with its files' extension.
+fn entry_dirs(cache: &FullTextCache) -> [(PathBuf, &'static str); 4] {
+    [
+        (cache.html_dir(), "html"),
+        (cache.abstract_dir(), "html"),
+        (cache.jats_dir(), "xml"),
+        (cache.pdf_dir(), "pdf"),
+    ]
+}
+
+/// Delete `key`'s cache entry; whether nothing of it is left (bmlib's
+/// `delete` does not say).
+fn delete_entry(cache: &FullTextCache, key: &str) -> bool {
+    cache.delete(key);
+    let name = safe_filename(key);
+    entry_dirs(cache).iter().all(|(dir, ext)| {
+        // A file that cannot be looked at may still be there.
+        matches!(dir.join(format!("{name}.{ext}")).try_exists(), Ok(false))
+    })
+}
+
 /// Delete the files of every queued cache entry no paper uses any more,
-/// then the queue rows; returns how many entries were deleted.
+/// then the queue rows; returns how many entries were deleted. An entry whose
+/// files cannot be deleted now stays queued (`library_status` counts it).
 ///
 /// # Errors
 ///
@@ -780,7 +800,9 @@ pub fn finish_cache_deletions(
     for row in &queued {
         let key = row.get_str("cache_key")?.to_string();
         if row.get_i64("in_use")? == 0 {
-            cache.delete(&key);
+            if !delete_entry(cache, &key) {
+                continue;
+            }
             deleted += 1;
         }
         execute(
@@ -792,7 +814,10 @@ pub fn finish_cache_deletions(
     Ok(deleted)
 }
 
-/// Run the full-text phase (see the module docs).
+/// Run the full-text phase (see the module docs), for at most `slice` (and
+/// the paper in flight) when one is given. Requests go through `polite`; a
+/// caller running slices passes the same one, so the spacing holds between
+/// them.
 ///
 /// # Errors
 ///
@@ -800,19 +825,19 @@ pub fn finish_cache_deletions(
 pub fn run(
     db: &mut dyn Db,
     source: FulltextSource,
-    web: Arc<dyn HttpClient + Send + Sync>,
-    delay: Duration,
+    polite: &Arc<PoliteClient>,
     cache: &FullTextCache,
+    slice: Option<Duration>,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<FulltextReport, PipelineError> {
+    let started = Instant::now();
     let mut report = FulltextReport::default();
     if let Some(until) = rate_limited_until(db)? {
         report.end = FulltextEnd::RateLimited { until };
         return Ok(report);
     }
     report.old_files_removed = finish_cache_deletions(db, cache)?;
-    let polite = Arc::new(PoliteClient::new(web, delay));
     let service = FullTextService::new(polite.clone(), "")
         .with_cache(Some(cache.clone()))
         .with_pdf_extractor(Arc::new(MupdfPdfExtractor::new()))
@@ -886,6 +911,10 @@ pub fn run(
             phase: Phase::Fulltext,
             message: format!("{}: {line}", paper.label()),
         });
+        if slice.is_some_and(|slice| started.elapsed() >= slice) {
+            report.end = FulltextEnd::SliceOver;
+            break;
+        }
     }
     Ok(report)
 }

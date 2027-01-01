@@ -50,6 +50,18 @@ impl MetadataReport {
         self.stopped |= window.stopped;
         self.rate_limited |= window.rate_limited;
     }
+
+    /// Fold in a later run that asked again for everything this one failed
+    /// on: the counts add up, and the errors and the ending are the later
+    /// run's, unless it stopped before it had asked for everything.
+    pub fn add_rerun(&mut self, later: MetadataReport) {
+        if !later.stopped {
+            self.errors.clear();
+            self.stopped = false;
+            self.rate_limited = false;
+        }
+        self.add(later);
+    }
 }
 
 /// Sync `medrxiv-details` from `from` to `clock()`'s date, one window at a time.

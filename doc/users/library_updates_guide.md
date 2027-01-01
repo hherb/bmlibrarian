@@ -74,8 +74,10 @@ medRxiv limits how fast one computer may download from it. BMLibrarian waits
 safe. A paper costs one request when its JATS XML holds the article, two when
 the PDF is needed. That is at most about 2,880 papers a day. A weekly update
 (a few hundred new postings) takes a few hours, mostly waiting. Downloading
-the whole medRxiv backlog this way takes weeks. A faster bulk route through
-medRxiv's archive on Amazon S3, with your own AWS account, is planned.
+the whole medRxiv backlog this way takes weeks. While it runs, the full texts
+that have arrived become searchable about every half hour, and new papers are
+looked for once a day. A faster bulk route through medRxiv's archive on Amazon
+S3, with your own AWS account, is planned.
 
 If medRxiv answers "too many requests" anyway, the update stops fetching full
 text for an hour and tells you when it will resume. Paper details and the
@@ -135,7 +137,8 @@ Notes:
   the installed `bml`, not from a development build that may move. macOS:
   a `bml` on a mounted disk image is refused.
 - macOS also checks when you log in (and right after you schedule), and
-  runs a missed check when the Mac wakes from sleep.
+  runs a missed check when the Mac wakes from sleep. A scheduled update waits
+  up to two minutes for the database, which may still be starting at login.
 - On macOS, changing or removing the schedule stops a scheduled update that
   is running; the next check carries on where it left off.
 - On Linux the timer runs while you are logged in; a missed check runs at

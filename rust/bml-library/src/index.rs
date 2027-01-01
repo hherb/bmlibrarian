@@ -134,17 +134,29 @@ pub struct IndexReport {
     /// Papers that could not be indexed this run, one line each (they stay
     /// due and are tried again next run).
     pub failed: Vec<String>,
+    /// Why the phase stopped after [`MAX_FAILURES_IN_A_ROW`], if it did.
+    pub gave_up: Option<String>,
 }
 
 impl IndexReport {
-    /// Add `other`'s counts to these (two index runs in one update).
+    /// Add a later index run of the same update: the counts add up. A run
+    /// that reached its end tried every paper still due, so its failures
+    /// replace the earlier ones; one that did not adds its own.
     pub fn add(&mut self, other: IndexReport) {
         self.indexed += other.indexed;
         self.fulltext += other.fulltext;
         self.unreadable += other.unreadable;
         self.chunks += other.chunks;
+        if !other.stopped && other.gave_up.is_none() {
+            self.failed.clear();
+        }
+        for line in other.failed {
+            if !self.failed.contains(&line) {
+                self.failed.push(line);
+            }
+        }
         self.stopped |= other.stopped;
-        self.failed.extend(other.failed);
+        self.gave_up = other.gave_up.or(self.gave_up.take());
     }
 }
 
@@ -546,15 +558,21 @@ fn index_paper(
     Ok((pieces.len(), has_fulltext, unreadable.is_some()))
 }
 
-/// Run the index phase (see the module docs).
+/// Run the index phase (see the module docs). `failed_before` holds the
+/// failures of this update's earlier runs: those papers are tried again, but
+/// say nothing new about the model or the database, so they do not count
+/// towards [`MAX_FAILURES_IN_A_ROW`].
 ///
 /// # Errors
 ///
-/// A database or model failure; papers already indexed stay indexed.
+/// A database failure between papers; papers already indexed stay indexed. A
+/// paper's own failure is in the report ([`IndexReport::failed`],
+/// [`IndexReport::gave_up`]).
 pub fn run(
     db: &mut dyn Db,
     cache: &FullTextCache,
     embedder: &mut dyn ChunkEmbedder,
+    failed_before: &[String],
     stop: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<IndexReport, PipelineError> {
@@ -588,18 +606,21 @@ pub fn run(
                 }
             }
             Err(error) => {
-                in_a_row += 1;
                 let line = format!("paper {} could not be indexed: {error}", due.id);
+                if !failed_before.contains(&line) {
+                    in_a_row += 1;
+                }
                 progress(Progress {
                     phase: Phase::Index,
                     message: line.clone(),
                 });
                 report.failed.push(line);
                 if in_a_row >= MAX_FAILURES_IN_A_ROW {
-                    return Err(PipelineError::Other(format!(
+                    report.gave_up = Some(format!(
                         "{in_a_row} papers in a row could not be indexed, so indexing stopped; \
                          the last: {error}"
-                    )));
+                    ));
+                    break;
                 }
             }
         }
@@ -641,6 +662,24 @@ mod tests {
             [bmlib::embed::query_text("ketamine for depression")]
         );
         assert_eq!(model.0[0], "query: ketamine for depression");
+    }
+
+    #[test]
+    fn a_later_run_that_reached_its_end_replaces_the_failures() {
+        let run = |failed: &[&str], stopped| IndexReport {
+            indexed: 1,
+            failed: failed.iter().map(|f| (*f).to_string()).collect(),
+            stopped,
+            ..IndexReport::default()
+        };
+        let mut report = run(&["paper 1", "paper 2"], false);
+        report.add(run(&["paper 2"], false));
+        assert_eq!(report.failed, ["paper 2"], "paper 1 was indexed since");
+        report.add(run(&["paper 2", "paper 3"], true));
+        assert_eq!(report.failed, ["paper 2", "paper 3"], "named once each");
+        report.add(run(&[], true));
+        assert_eq!(report.failed.len(), 2, "a stopped run clears nothing");
+        assert_eq!((report.indexed, report.stopped), (4, true));
     }
 
     #[test]

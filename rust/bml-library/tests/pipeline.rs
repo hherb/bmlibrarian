@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bml_db::migrate;
 use bml_library::index::ChunkEmbedder;
+use bml_library::polite_client::PoliteClient;
 use bml_library::testing::FakeHttp;
 use bml_library::{fulltext::FulltextEnd, Phase, PhaseSet, Pipeline, UpdateOptions, UpdateReport};
 use bml_pgserver::control::stop;
@@ -119,6 +120,7 @@ fn pipeline(tmp: &Path, api: &FakeHttp, web: &FakeHttp, sha: &str) -> Pipeline {
         api_delay: Duration::ZERO,
         web: Arc::new(web.clone()),
         web_delay: Duration::ZERO,
+        fulltext_slice: bml_library::FULLTEXT_SLICE,
         europepmc: Arc::new(FakeHttp::new()),
         europepmc_delay: Duration::ZERO,
         embedder: Box::new(move || Ok(Box::new(stub(&sha, None)))),
@@ -781,6 +783,57 @@ fn the_from_day_is_remembered() {
     assert!(seen.iter().all(|u| !u.contains("2024-01-15")), "{seen:?}");
 }
 
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn the_from_day_is_remembered_without_the_metadata_phase() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    let p = pipeline(tmp.path(), &FakeHttp::new(), &FakeHttp::new(), "sha");
+    let report = run(&p, &mut db, only(Phase::Fulltext), "2024-01-16");
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(report.metadata.is_none(), "the phase itself is left out");
+    assert_eq!(
+        bml_library::start_day(&mut db, None).unwrap().to_string(),
+        "2024-01-16"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_file_that_cannot_be_deleted_stays_queued() {
+    use bml_library::fulltext::finish_cache_deletions;
+    use std::os::unix::fs::PermissionsExt;
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    let p = pipeline(tmp.path(), &FakeHttp::new(), &FakeHttp::new(), "sha");
+    p.cache.save_jats(JATS.as_bytes(), "old_v1").unwrap();
+    db.execute(
+        "INSERT INTO cache_deletions (cache_key) VALUES ('old_v1')",
+        &[],
+    )
+    .unwrap();
+    let chmod = |mode| {
+        let dir = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(p.cache.jats_dir(), dir).unwrap();
+    };
+    chmod(0o555);
+    let refused = finish_cache_deletions(&mut db, &p.cache);
+    chmod(0o755);
+    assert_eq!(refused.unwrap(), 0);
+    let queued = "SELECT count(*) FROM cache_deletions";
+    assert_eq!(scalar_i64(&mut db, queued), 1, "tried again next time");
+    assert_eq!(finish_cache_deletions(&mut db, &p.cache).unwrap(), 1);
+    assert_eq!(scalar_i64(&mut db, queued), 0);
+    assert!(p.cache.get_jats("old_v1").unwrap().is_none());
+}
+
 /// Every GET and every embedding call, in order.
 type Events = Arc<Mutex<Vec<&'static str>>>;
 
@@ -838,6 +891,181 @@ fn abstracts_are_indexed_before_full_text_is_fetched() {
             "SELECT count(*) FROM chunks WHERE kind = 'fulltext'"
         ) > 0
     );
+}
+
+/// A second paper with its own JATS link, for a backlog of two.
+fn second_in_the_backlog(db: &mut Client) -> &'static str {
+    const URL: &str = "https://www.medrxiv.org/second.source.xml";
+    let id = other_paper(db, "10.1101/second", "Second");
+    add_link(db, id, URL, "xml", Some("1"));
+    URL
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_backlogs_full_texts_are_indexed_slice_by_slice() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    paper(&mut db, &[1]);
+    let second = second_in_the_backlog(&mut db);
+    let events: Events = Arc::new(Mutex::new(Vec::new()));
+    let web = FakeHttp::new()
+        .route(&jats_url(1), 200, JATS)
+        .route(second, 200, JATS);
+    let mut p = pipeline(tmp.path(), &FakeHttp::new(), &web, "sha");
+    p.web = Arc::new(LoggingHttp(web, events.clone()));
+    let log = events.clone();
+    p.embedder = Box::new(move || Ok(Box::new(LoggingEmbedder(stub("sha", None), log.clone()))));
+    p.fulltext_slice = Duration::ZERO; // one paper per slice
+    let report = run(
+        &p,
+        &mut db,
+        PhaseSet::all().without(Phase::Metadata),
+        "2024-01-15",
+    );
+    assert!(!report.failed() && !report.stopped_early(), "{report:?}");
+    let f = report.fulltext.unwrap();
+    assert_eq!((f.tried, f.jats, f.end), (2, 2, FulltextEnd::Done));
+    let mut order = events.lock().unwrap().clone();
+    order.dedup();
+    assert_eq!(
+        order,
+        ["embed", "get", "embed", "get", "embed"],
+        "the first paper's full text is indexed before the second is fetched"
+    );
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn papers_that_failed_before_do_not_end_a_later_index_run() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    // Never MAX_FAILURES_IN_A_ROW in the first run, but the only papers due
+    // in the second, before the one whose full text arrived.
+    for i in 0..bml_library::index::MAX_FAILURES_IN_A_ROW {
+        other_paper(&mut db, &format!("10.1101/bad{i}"), "poison");
+        other_paper(&mut db, &format!("10.1101/good{i}"), "Fine");
+    }
+    paper(&mut db, &[1]);
+    let web = FakeHttp::new().route(&jats_url(1), 200, JATS);
+    let mut p = pipeline(tmp.path(), &FakeHttp::new(), &web, "sha");
+    p.embedder = Box::new(|| Ok(Box::new(stub("sha", Some("poison")))));
+    let report = run(
+        &p,
+        &mut db,
+        PhaseSet::all().without(Phase::Metadata),
+        "2024-01-15",
+    );
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(
+        report.index.unwrap().failed.len(),
+        bml_library::index::MAX_FAILURES_IN_A_ROW,
+        "each bad paper named once"
+    );
+    let fulltext = "SELECT count(*) FROM chunks WHERE kind = 'fulltext'";
+    assert!(scalar_i64(&mut db, fulltext) > 0);
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn requests_stay_spaced_between_slices() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    /// When each request was sent.
+    struct TimedHttp(FakeHttp, Arc<Mutex<Vec<std::time::Instant>>>);
+    impl HttpClient for TimedHttp {
+        fn get(&self, url: &str) -> Result<HttpResponse, FetchError> {
+            self.1.lock().unwrap().push(std::time::Instant::now());
+            self.0.get(url)
+        }
+    }
+    paper(&mut db, &[1]);
+    let second = second_in_the_backlog(&mut db);
+    let web = FakeHttp::new()
+        .route(&jats_url(1), 200, JATS)
+        .route(second, 200, JATS);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut p = pipeline(tmp.path(), &FakeHttp::new(), &web, "sha");
+    p.web = Arc::new(TimedHttp(web, sent.clone()));
+    p.web_delay = Duration::from_millis(700);
+    p.fulltext_slice = Duration::ZERO;
+    run(&p, &mut db, only(Phase::Fulltext), "2024-01-15");
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1] - sent[0] >= p.web_delay, "{:?}", sent[1] - sent[0]);
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_new_days_papers_are_fetched_while_a_backlog_runs() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    paper(&mut db, &[1]);
+    let second = second_in_the_backlog(&mut db);
+    let web = FakeHttp::new()
+        .route(&jats_url(1), 200, JATS)
+        .route(second, 200, JATS);
+    // 2024-01-16 is not routed yet: the first metadata run fails on it.
+    let api = FakeHttp::new()
+        .route(&details_url("2024-01-15"), 200, details_page(&[]))
+        .route(&details_url("2024-01-17"), 200, details_page(&[]))
+        .route(&details_url("2024-01-18"), 200, details_page(&[]));
+    let mut p = pipeline(tmp.path(), &api, &web, "sha");
+    p.fulltext_slice = Duration::ZERO;
+    // Midnight passes once the first full text has arrived.
+    let next_day = Arc::new(AtomicBool::new(false));
+    let passed = next_day.clone();
+    p.clock = Box::new(move || {
+        instant(if passed.load(std::sync::atomic::Ordering::Relaxed) {
+            "2024-01-18T13:00:00Z"
+        } else {
+            "2024-01-17T13:00:00Z"
+        })
+    });
+    let stop = AtomicBool::new(false);
+    let options = UpdateOptions {
+        from: Some(NaiveDate::from_ymd_opt(2024, 1, 15).unwrap()),
+        phases: PhaseSet::all(),
+        stop: &stop,
+    };
+    let mut lines = Vec::new();
+    let report = p.update(&mut db, &options, &mut |progress| {
+        if progress.phase == Phase::Fulltext {
+            api.set(&details_url("2024-01-16"), 200, details_page(&[]));
+            next_day.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        lines.push(progress.phase);
+    });
+    lines.dedup();
+    assert_eq!(
+        lines[..],
+        [
+            Phase::Metadata,
+            Phase::Index,
+            Phase::Fulltext,
+            Phase::Metadata,
+            Phase::Index,
+            Phase::Fulltext,
+            Phase::Index
+        ]
+    );
+    assert!(
+        !report.failed() && !report.stopped_early(),
+        "the day that failed first was fetched since: {report:?}"
+    );
+    assert!(bml_library::updated_within(&mut db, 1).unwrap());
 }
 
 /// A second paper (another DOI) with `title`; returns its id.
@@ -904,6 +1132,12 @@ fn failures_in_a_row_end_the_index_phase() {
         report.failures[0].1.contains("stub"),
         "{:?}",
         report.failures
+    );
+    let index = report.index.expect("the pass's report is kept");
+    assert_eq!(
+        index.failed.len(),
+        bml_library::index::MAX_FAILURES_IN_A_ROW,
+        "{index:?}"
     );
 }
 
@@ -1358,6 +1592,7 @@ fn a_missing_model_fails_the_index_phase_only() {
         api_delay: Duration::ZERO,
         web: Arc::new(web),
         web_delay: Duration::ZERO,
+        fulltext_slice: bml_library::FULLTEXT_SLICE,
         clock: Box::new(|| instant("2024-01-17T13:00:00Z")),
         ..real
     };
@@ -1567,11 +1802,11 @@ fn run_fulltext(
     bml_library::fulltext::run(
         db,
         source,
-        Arc::new(web.clone()),
-        Duration::ZERO,
+        &Arc::new(PoliteClient::new(Arc::new(web.clone()), Duration::ZERO)),
         &FullTextCache {
             cache_dir: tmp.join("documents"),
         },
+        None,
         &stop,
         &mut |_| {},
     )
@@ -1780,6 +2015,7 @@ fn topic_pipeline(tmp: &Path, epmc: &FakeHttp) -> Pipeline {
         api_delay: Duration::ZERO,
         web: Arc::new(FakeHttp::new()),
         web_delay: Duration::ZERO,
+        fulltext_slice: bml_library::FULLTEXT_SLICE,
         europepmc: Arc::new(epmc.clone()),
         europepmc_delay: Duration::ZERO,
         embedder: Box::new(|| Ok(Box::new(stub("sha", None)))),
