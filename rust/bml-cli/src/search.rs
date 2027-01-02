@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use bml_db::library::load_library;
 use bml_library::index::load_model_embedder;
@@ -42,7 +43,7 @@ pub fn run(args: &SearchArgs, config_dir: &Path) -> Result<ExitCode, LibraryCliE
         eprintln!("No library is set up yet. Run `bml setup` first.");
         return Ok(ExitCode::from(EXIT_NOT_SET_UP));
     }
-    let mut db = match database(config_dir)? {
+    let mut db = match database(config_dir, Duration::ZERO)? {
         Ok(db) => db,
         Err(code) => return Ok(code),
     };

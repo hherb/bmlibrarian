@@ -56,8 +56,8 @@ pub struct LibraryStatus {
     pub last_update: Option<String>,
     /// When the full-text phase may run again after a 429.
     pub rate_limited_until: Option<String>,
-    /// Old cache entries queued for deletion (a crash interrupted it; the
-    /// next update finishes it).
+    /// Old cache entries queued for deletion (a crash interrupted it, or a
+    /// file could not be deleted; the next update tries again).
     pub pending_deletions: i64,
     /// Cache entries no paper refers to (kept; listed for information).
     pub unreferenced_files: usize,

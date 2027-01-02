@@ -100,3 +100,31 @@ fn unknown_topic_lists_ids() {
         assert!(err.contains(id), "{err}");
     }
 }
+
+#[test]
+fn a_person_is_told_at_once_that_the_database_is_down() {
+    let cfg = tempfile::tempdir().unwrap();
+    with_library(cfg.path());
+    // A port nobody listens on (bound, then released).
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        cfg.path().join("bml.env"),
+        format!(
+            "POSTGRES_HOST=127.0.0.1\nPOSTGRES_PORT={port}\nPOSTGRES_DB=x\n\
+             POSTGRES_USER=x\nPOSTGRES_PASSWORD=x\n"
+        ),
+    )
+    .unwrap();
+    for args in [&["library", "update"][..], &["library", "status"]] {
+        let started = std::time::Instant::now();
+        let out = bml(cfg.path(), args);
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+        assert!(err.contains("Is the database running"), "{err}");
+        assert!(started.elapsed().as_secs() < 60, "{args:?} waited");
+    }
+}

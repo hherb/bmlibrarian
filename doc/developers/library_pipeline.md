@@ -7,15 +7,26 @@ spec: `docs/superpowers/specs/2026-11-11-installer-walking-skeleton-design.md`
 
 ## Shape
 
-`Pipeline::update(db, options, progress)` runs metadata, index, full text,
-then index again. The first index run makes new abstracts searchable within
-the hour instead of after a full-text backlog that takes weeks at 30 s per
-request; the second indexes the new full texts. The embedder is loaded once.
-Each phase picks its next piece of work from table state alone, so `kill -9`
-at any point loses at most the paper (or day window) in flight. A phase that
-fails lands in `UpdateReport::failures`; the phases after it still run.
-`library_state.last_update_at` is stamped only by a complete update (nothing
-failed, nothing stopped early), which is what `--if-older-than` reads.
+`Pipeline::update(db, options, progress)` runs metadata, index, then full text
+in slices of `FULLTEXT_SLICE` (30 min), each followed by an index run. The
+first index run makes new abstracts searchable within the hour; the one after
+each slice indexes its full texts. So a full-text backlog, which takes weeks at
+30 s per request, holds up neither. When the (UTC) date has changed by the end
+of a slice, metadata runs again first. It asks only for the days since the last
+run if that one reached its end without an error (bmlib re-offers every
+unsettled earlier day by itself), else for the whole range (bmlib keeps no
+record of a day it could not lock). All slices share one `PoliteClient`, so the
+30 s hold between them too. A later run's errors replace the earlier run's
+(`MetadataReport::add_rerun`, `IndexReport::add`) unless it stopped early, so a
+day or paper that succeeded in the end does not fail the update. A phase that
+could not finish, and a window's failed days, are also said at once in a
+progress line, since the report comes at the end of an update that may take
+weeks. The embedder is loaded once. Each phase picks its next piece of work
+from table state alone, so `kill -9` at any point loses at most the paper (or
+day window) in flight. A phase that fails lands in `UpdateReport::failures`;
+the phases after it still run. `library_state.last_update_at` is stamped only
+by a complete update (nothing failed, nothing stopped early), which is what
+`--if-older-than` reads.
 
 | Phase | Module | Checkpoint | Unit of work |
 |---|---|---|---|
@@ -107,18 +118,18 @@ search (…)".
 bmlib `publications::sync` with the `medrxiv-details` source (`/details/`,
 every posted version, bmlib PR #760) from the start day to today. The start
 day (`start_day`) is `--from` when given, which is then remembered in
-`library_state.from_day`, else the remembered day, else
-`MEDRXIV_FIRST_DAY` (2019-06-06). So a library begun "from date X" is not
-widened to all of medRxiv by a later or scheduled run. Records keep `source =
-"medrxiv"`, so versions dedupe onto one publication per DOI; each version's
-`jatsxml` and PDF land in `fulltext_sources` with `version` set. Requests
-to `api.biorxiv.org` go through a `PoliteClient` spaced by bmlib's
+`library_state.from_day` (also with `--skip metadata`), else the remembered
+day, else `MEDRXIV_FIRST_DAY` (2019-06-06). So a library begun "from date X"
+is not widened to all of medRxiv by a later or scheduled run. Records keep
+`source = "medrxiv"`, so versions dedupe onto one publication per DOI; each
+version's `jatsxml` and PDF land in `fulltext_sources` with `version` set.
+Requests to `api.biorxiv.org` go through a `PoliteClient` spaced by bmlib's
 `RATE_LIMIT_SECONDS` (bmlib defines it but does not sleep). A failed day is
 recorded `failed` by bmlib and fetched again next run; days within
 `DETAILS_SETTLE_DAYS` (7) are re-fetched until settled. A 429 from the API
 ends the phase after its window (`MetadataReport::rate_limited`, stopped
-early, exit 4); bmlib has recorded that window's days `failed`, so they
-come again next run, and their errors are not listed.
+early, exit 4); bmlib has recorded that window's days `failed`, so they come
+again next run, and their errors are not listed.
 
 ## Full text
 
@@ -196,7 +207,8 @@ version's row, file and chunks stay.
 start of each full-text phase (`finish_cache_deletions`; a key a row uses
 again is not deleted). A file is never deleted only because no row names it:
 the database may have been recreated, and a fetch whose commit a crash
-prevented is served from the cache on the next try. `bml library status`
+prevented is served from the cache on the next try. An entry whose files
+cannot be deleted now stays queued for the next try. `bml library status`
 counts queued deletions and unreferenced files (kept).
 
 ## Index
@@ -207,29 +219,36 @@ a label field differing from the running embedder (`model_sha256`), bmlib's
 the full-text form (`jats-N`, `pdf-N`, else `abstract`). A changed model or
 chunker re-indexes with no flag.
 
-Per paper: an abstract chunk (title + abstract, `kind = 'abstract'`,
-ordinal 0) always, plus, for a full text, bmlib's canonical text (JATS via
+Per paper: an abstract chunk (title + abstract, `kind = 'abstract'`, ordinal 0)
+always, plus, for a full text, bmlib's canonical text (JATS via
 `jats_reader::parse` + `canonical_from_jats`; PDF via `MupdfExtractor` +
 `SectionSegmenter` + `canonical_from_segmented`) cut by `chunk_canonical`
 (`DEFAULT_MAX_CHARS` 1000, `DEFAULT_OVERLAP_CHARS` 100; headings are not
 chunked). Embedded in batches of `EMBED_BATCH_SIZE` before the transaction;
 then, in one transaction: delete the paper's chunks, insert chunks and
-`halfvec` embeddings, mark the row `complete` with its label and
-`chunk_count`. NUL characters are dropped from chunk text (PostgreSQL text
-cannot hold them). A full text that is the file's fault (missing, not
-UTF-8, does not parse, an encrypted or unreadable PDF, no text) turns the
-paper abstract-only (lasting, cache entry queued for deletion) instead of
-being picked again forever. One that is not (an I/O error, the PDF engine,
-`PDF_READ_DEADLINE` (10 min) passing, a chunker error) keeps the file and
-its row and is an index failure: the paper is tried again next run. The work query walks papers by id with a cursor
-(`p.id > last`), so it does not rescan finished papers and a paper whose
+`halfvec` embeddings, mark the row `complete` with its label and `chunk_count`.
+NUL characters are dropped from chunk text (PostgreSQL text cannot hold them).
+A full text that is the file's fault (missing, not UTF-8, does not parse, an
+encrypted or unreadable PDF, no text) turns the paper abstract-only (lasting,
+cache entry queued for deletion) instead of being picked again forever. One
+that is not (an I/O error, the PDF engine, `PDF_READ_DEADLINE` (10 min)
+passing, a chunker error) keeps the file and its row and is an index failure:
+the paper is tried again next run. The work query walks papers by id with a
+cursor (`p.id > last`), so it does not rescan finished papers and a paper whose
 indexing fails (a model or database error on its text) is reported in
 `IndexReport::failed`, left due for the next run, and passed over; after
-`MAX_FAILURES_IN_A_ROW` (3) failures in a row the phase stops, since the
-cause is then likely the model or the database. The model is checked with `verify_model` (sha256)
-before loading; a missing or damaged file fails the index phase in its
-first pass (right after metadata) with the `bml setup` hint; full text
-still runs and the second pass is skipped.
+`MAX_FAILURES_IN_A_ROW` (3) failures in a row the phase stops
+(`IndexReport::gave_up`, also in `UpdateReport::failures`), since the cause is
+then likely the model or the database; a paper that already failed in an
+earlier run of the update does not count. The next index run of the same update
+tries again, also after giving up or failing to load the model, so a passing
+cause does not end indexing for the rest of a backlog. Papers that failed are
+passed over by the runs between slices (a PDF may cost `PDF_READ_DEADLINE` each
+time) and tried again once the date has changed and in the last run. The model
+is checked with `verify_model` (sha256) before loading; a missing or damaged
+file fails the index phase in its first run (right after metadata) with the
+`bml setup` hint; full text still runs, and each later index run tries to load
+it again.
 
 ## Schema
 
@@ -243,23 +262,30 @@ and booleans, so timestamps and vectors are passed as text and cast in SQL.
 
 `bml_pgserver::schedule` (beside `autostart`, sharing its helpers):
 `schedule_updates(exe, config_dir, days)` / `unschedule_updates()`. Every
-scheduler fires **daily** at `DAILY_RUN_HOUR` (12:00) and runs `bml library
-update --if-older-than <days>`, which does nothing while the last complete
-update is younger than `days` (less `SCHEDULE_SLACK_HOURS`, 2, for a trigger
-firing a little early). So the interval survives restarts, and an
+scheduler fires **daily** at `DAILY_RUN_HOUR` (12:00) and runs
+`bml library update --if-older-than <days>`, which does nothing while the last
+complete update is younger than `days` (less `SCHEDULE_SLACK_HOURS`, 2, for a
+trigger firing a little early). So the interval survives restarts, and an
 unfinished update (backlog, rate limit, failure) carries on the next day.
 macOS: a LaunchAgent `org.bmlibrarian.library-update` with
 `StartCalendarInterval` and `RunAtLoad` (so it also runs at login and when
 scheduled; a failed re-schedule restores the old entry, as #405). Linux:
 `bml-library-update.{service,timer}`, `OnCalendar=*-*-* 12:00:00` +
-`Persistent`, output appended to the log; a failed schedule puts back both
-unit files (`restore_update_units`, each file not put back named) and, if
-systemd had read the new ones, reloads it (a failed reload only is reported
-as not loaded again, not as a file to delete); `manual` reloads it after
-removing them. Windows: a Scheduled Task `/SC DAILY /ST 12:00` (unverified,
-#397; a day missed while off is not caught up, marked `shortcut:`; no log,
-so a scheduled run's "no answer" causes are lost there too). Output goes to
-`bml-library-update.log` in the configuration folder (`update_log_path`).
+`Persistent`, output appended to the log; a failed schedule puts back both unit
+files (`restore_update_units`, each file not put back named) and, if systemd
+had read the new ones, reloads it (a failed reload only is reported as not
+loaded again, not as a file to delete). The undo also removes the
+`timers.target.wants` link unless a working schedule had it before, and
+`manual` removes one left without its timer file; `manual` reloads systemd
+after removing them. The service is ordered `After=` the server's login entry;
+launchd has no such order, so a run with `--if-older-than` (what the schedulers
+pass) tries to reach the database for up to `SCHEDULED_CONNECT_WAIT` (2 min,
+`bml-cli`) while it does not answer or says it is starting; any other refusal
+(a wrong password) ends the run at once. Windows: a Scheduled Task
+`/SC DAILY /ST 12:00` (unverified, #397; a day missed while off is not caught
+up, marked `shortcut:`; no log, so a scheduled run's "no answer" causes are
+lost there too). Output goes to `bml-library-update.log` in the configuration
+folder (`update_log_path`).
 
 ## CLI
 
@@ -309,8 +335,14 @@ Windows. The Windows `pdf` build itself needed bmlib #770.
   failed new version, orphan cleanup, abstract-only then full text, changed
   label, index crash, missing model, remembered start day, abstracts
   indexed before full text, a failing paper not blocking the others,
-  failures in a row ending the phase, only complete updates stamped).
+  failures in a row ending the phase, only complete updates stamped, a
+  backlog indexed slice by slice with its requests spaced and a new day's
+  metadata fetched in between, a metadata 429 made up for the next day,
+  indexing tried again after giving up, a failed paper not tried after every
+  slice, a file that cannot be deleted staying queued).
 - CLI: `cargo test -p bml-cli --test library_cli` (exit codes, lock, argument
-  checks); `bml-pgserver` `schedule` unit tests (plist lint on macOS).
-- Not covered by tests: the real GGUF (hand run only), the Linux and Windows
-  schedulers (cross-target clippy only).
+  checks); `bml-pgserver` `schedule` unit tests (plist lint on macOS) and
+  `tests/schedule_linux.rs` (Linux only: the undo and `manual` against a fake
+  `systemctl`).
+- Not covered by tests: the real GGUF (hand run only), a real `systemd --user`,
+  the Windows scheduler (cross-target clippy only).

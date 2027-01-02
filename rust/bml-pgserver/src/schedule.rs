@@ -40,6 +40,10 @@ pub const UPDATE_AGENT_LABEL: &str = "org.bmlibrarian.library-update";
 pub const UPDATE_SERVICE_NAME: &str = "bml-library-update.service";
 /// The `systemd --user` timer starting [`UPDATE_SERVICE_NAME`] (Linux).
 pub const UPDATE_TIMER_NAME: &str = "bml-library-update.timer";
+/// The folder `systemctl --user enable` links [`UPDATE_TIMER_NAME`] into (the
+/// timer has `WantedBy=timers.target`).
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const TIMER_WANTS_DIR: &str = "timers.target.wants";
 /// The Scheduled Task's name (Windows).
 pub const UPDATE_TASK_NAME: &str = "BMLibrarian Library Update";
 /// Where a scheduled update writes its output, in the configuration folder.
@@ -160,8 +164,8 @@ pub fn windows_task_command(exe: &Path, config_dir: &Path, days: u32) -> String 
 /// # Errors
 ///
 /// `days` is 0, `exe` will not stay where it is ([`check_stays`]), or the
-/// scheduler refused the entry; a failed macOS re-schedule puts the old entry
-/// back.
+/// scheduler refused the entry; a failed re-schedule on macOS or Linux puts
+/// the old entry back.
 pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), PgServerError> {
     if days == 0 {
         return Err(PgServerError::Io(std::io::Error::other(
@@ -195,7 +199,14 @@ pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), 
         let timer = unit_dir.join(UPDATE_TIMER_NAME);
         let (old_service, old_timer) = (read_previous(&service)?, read_previous(&timer)?);
         // The writes are undone too: a failed timer write must not leave the
-        // service file replaced.
+        // service file replaced. So is a link `enable` made before the start
+        // failed; one that had a timer before stays.
+        let link = unit_dir.join(TIMER_WANTS_DIR).join(UPDATE_TIMER_NAME);
+        let was_enabled = old_timer.is_some() && link.symlink_metadata().is_ok();
+        let mut undo = vec![(&*service, old_service), (&*timer, old_timer)];
+        if !was_enabled {
+            undo.push((&*link, None));
+        }
         let mut reloaded = false;
         let enabled = (|| {
             fs::write(&service, render_update_service(exe, config_dir, days))
@@ -207,14 +218,7 @@ pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), 
             enable.args(["--user", "enable", "--now", UPDATE_TIMER_NAME]);
             run(enable).map(drop)
         })();
-        enabled.map_err(|error| {
-            restore_update_units(
-                [(&service, old_service), (&timer, old_timer)],
-                error,
-                reloaded,
-                daemon_reload,
-            )
-        })
+        enabled.map_err(|error| restore_update_units(&timer, undo, error, reloaded, daemon_reload))
     }
     #[cfg(windows)]
     {
@@ -238,23 +242,24 @@ pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), 
     }
 }
 
-/// Undo a Linux schedule that failed with `error`: put each unit file back as
-/// it was (`None`: no file), then, when systemd had read the new ones
-/// (`reloaded`), `reload` so it reads the old ones again. Returns the error
-/// to report: `error` itself when undone; a file not put back is a leftover
-/// (each one named); a failed reload only is reported as not loaded again.
+/// Undo a Linux schedule that failed with `error`: put each of `files` (the
+/// unit files, and the link `enable` may have made) back as it was (`None`: no
+/// file), then, when systemd had read the new units (`reloaded`), `reload` so
+/// it reads the old ones again. Returns the error to report: `error` itself
+/// when undone; a file not put back is a leftover (each one named); a failed
+/// reload only is reported as not loaded again, naming `timer`, which is what
+/// systemd schedules.
 #[cfg(any(target_os = "linux", test))]
 fn restore_update_units(
-    units: [(&Path, Option<Vec<u8>>); 2],
+    timer: &Path,
+    files: Vec<(&Path, Option<Vec<u8>>)>,
     error: PgServerError,
     reloaded: bool,
     reload: impl FnOnce() -> Result<(), PgServerError>,
 ) -> PgServerError {
-    // The timer is what systemd schedules, so a reload failure names it.
-    let timer = units[1].0.to_owned();
     let mut error = error;
     let mut restored = true;
-    for (path, previous) in units {
+    for (path, previous) in files {
         if let Err(source) = crate::autostart::restore_file(path, previous) {
             restored = false;
             error = PgServerError::AutostartLeftover {
@@ -271,9 +276,19 @@ fn restore_update_units(
         Ok(()) => error,
         Err(source) => PgServerError::AutostartNotReloaded {
             error: Box::new(error),
-            path: timer,
+            path: timer.to_owned(),
             source: Box::new(source),
         },
+    }
+}
+
+/// Remove the file or link at `path`; whether there was one.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn remove_if_there(path: &Path) -> Result<bool, PgServerError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(file_error(path)(e)),
     }
 }
 
@@ -315,14 +330,12 @@ pub fn unschedule_updates() -> Result<(), PgServerError> {
             run(disable)?;
             fs::remove_file(&timer).map_err(file_error(&timer))?;
         }
-        let service = unit_dir.join(UPDATE_SERVICE_NAME);
-        let had_service = match fs::remove_file(&service) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(file_error(&service)(e)),
-        };
+        // `disable` removes the link; one whose timer file is gone (an undo by
+        // an earlier bml) is left to us.
+        let had_link = remove_if_there(&unit_dir.join(TIMER_WANTS_DIR).join(UPDATE_TIMER_NAME))?;
+        let had_service = remove_if_there(&unit_dir.join(UPDATE_SERVICE_NAME))?;
         // Without units to forget, `manual` needs no systemd at all.
-        if had_timer || had_service {
+        if had_timer || had_link || had_service {
             daemon_reload()
         } else {
             Ok(())
@@ -461,7 +474,8 @@ mod tests {
         // original error unchanged.
         write_new();
         let e = restore_update_units(
-            [(&service, Some(b"old".to_vec())), (&timer, None)],
+            &timer,
+            vec![(&service, Some(b"old".to_vec())), (&timer, None)],
             systemctl_failed(1),
             false,
             || panic!("nothing to reload"),
@@ -483,7 +497,8 @@ mod tests {
         write_new();
         let mut reloads = 0;
         let e = restore_update_units(
-            [(&service, None), (&timer, None)],
+            &timer,
+            vec![(&service, None), (&timer, None)],
             systemctl_failed(1),
             true,
             || {
@@ -498,7 +513,8 @@ mod tests {
         // A failed reload after a good restore is not a leftover to delete.
         write_new();
         let e = restore_update_units(
-            [(&service, None), (&timer, None)],
+            &timer,
+            vec![(&service, None), (&timer, None)],
             systemctl_failed(1),
             true,
             || Err(systemctl_failed(5)),
@@ -512,13 +528,47 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_timer_link_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let timer = dir.path().join(UPDATE_TIMER_NAME);
+        let wants = dir.path().join(TIMER_WANTS_DIR);
+        std::fs::create_dir(&wants).unwrap();
+        let link = wants.join(UPDATE_TIMER_NAME);
+        let enabled = || {
+            std::fs::write(&timer, "new").unwrap();
+            std::os::unix::fs::symlink(&timer, &link).unwrap();
+        };
+
+        // A failed schedule takes back the link `enable` made.
+        enabled();
+        let e = restore_update_units(
+            &timer,
+            vec![(&timer, None), (&link, None)],
+            systemctl_failed(1),
+            true,
+            || Ok(()),
+        );
+        assert!(matches!(e, PgServerError::Command { .. }), "{e}");
+        assert!(link.symlink_metadata().is_err());
+
+        // `manual` finds one an earlier bml left behind.
+        enabled();
+        std::fs::remove_file(&timer).unwrap();
+        assert!(remove_if_there(&link).unwrap());
+        assert!(link.symlink_metadata().is_err());
+        assert!(!remove_if_there(&link).unwrap());
+    }
+
     #[test]
     fn units_not_put_back_are_each_named() {
         let dir = tempfile::tempdir().unwrap();
         let service = dir.path().join("gone/s.service");
         let timer = dir.path().join("gone/t.timer");
         let e = restore_update_units(
-            [
+            &timer,
+            vec![
                 (&service, Some(b"old".to_vec())),
                 (&timer, Some(b"old".to_vec())),
             ],

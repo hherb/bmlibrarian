@@ -4,11 +4,14 @@
 //! flight.
 //!
 //! For a medRxiv library [`Pipeline::update`] runs the phases in order:
-//! [`metadata`], [`index`] (new abstracts), [`fulltext`], then [`index`] again
-//! (the new full texts); a phase that fails is reported and the next still
-//! runs. A topic library runs them in rounds, newest first (a 7-day round,
-//! then 30-day rounds); a metadata or full-text failure, no network or a rate
-//! limit ends the rounds. One worker at a time holds [`try_lock_worker`].
+//! [`metadata`], [`index`] (new abstracts), then [`fulltext`] in slices of
+//! [`FULLTEXT_SLICE`], each followed by [`metadata`] for the new days, once the
+//! date has changed, and by [`index`] (its full texts, the new abstracts), so
+//! a full-text backlog of weeks holds neither up; a phase that fails is
+//! reported and the next still runs. A topic library runs them in rounds,
+//! newest first (a 7-day round, then 30-day rounds); a metadata or full-text
+//! failure, no network or a rate limit on the metadata ends the rounds. One
+//! worker at a time holds [`try_lock_worker`].
 
 pub mod fulltext;
 pub mod index;
@@ -51,6 +54,9 @@ pub const MEDRXIV_FIRST_DAY: &str = "2019-06-06";
 /// The spacing between requests to `www.medrxiv.org`: the rate measured as
 /// safe on 2026-11-14 (at 1.5 s medRxiv answered 429 after 7 papers).
 pub const MEDRXIV_REQUEST_DELAY: Duration = Duration::from_secs(30);
+/// How long medRxiv's full-text phase runs before its papers are indexed (at
+/// [`MEDRXIV_REQUEST_DELAY`], some 30 to 60 papers).
+pub const FULLTEXT_SLICE: Duration = Duration::from_secs(30 * 60);
 /// The worker lock's file name inside the library folder.
 pub const WORKER_LOCK_FILE: &str = ".bml-library.lock";
 
@@ -279,6 +285,29 @@ impl UpdateReport {
                 .is_some_and(|f| f.end != FulltextEnd::Done)
             || self.index.as_ref().is_some_and(|i| i.stopped)
     }
+
+    /// Record how `phase` ended (`why`: it could not finish) in place of its
+    /// earlier failure. A new failure is also said at once: the report comes
+    /// at the end of the update, which may be weeks away.
+    fn set_failure(
+        &mut self,
+        phase: Phase,
+        why: Option<String>,
+        progress: &mut dyn FnMut(Progress),
+    ) {
+        let failure = why.map(|why| (phase, why));
+        let known = failure.as_ref().is_some_and(|f| self.failures.contains(f));
+        self.failures.retain(|(p, _)| *p != phase);
+        if let Some((phase, why)) = failure {
+            if !known {
+                progress(Progress {
+                    phase,
+                    message: format!("could not finish: {why}"),
+                });
+            }
+            self.failures.push((phase, why));
+        }
+    }
 }
 
 /// Loads the embedder when the index phase starts.
@@ -297,6 +326,8 @@ pub struct Pipeline {
     pub web: Arc<dyn HttpClient + Send + Sync>,
     /// The spacing between full-text requests.
     pub web_delay: Duration,
+    /// How long a medRxiv library's full-text phase runs between index runs.
+    pub fulltext_slice: Duration,
     /// The client for Europe PMC (a topic library's search and full text).
     pub europepmc: Arc<dyn HttpClient + Send + Sync>,
     /// The spacing between Europe PMC requests.
@@ -318,6 +349,7 @@ impl Pipeline {
             api_delay: Duration::from_secs_f64(RATE_LIMIT_SECONDS),
             web: client.clone(),
             web_delay: MEDRXIV_REQUEST_DELAY,
+            fulltext_slice: FULLTEXT_SLICE,
             europepmc: client,
             europepmc_delay: EUROPEPMC_REQUEST_DELAY,
             embedder: Box::new(move || index::load_model_embedder(&model_path)),
@@ -348,42 +380,111 @@ impl Pipeline {
             }
         }
         let phases = options.phases;
+        let mut day = (self.clock)().date_naive();
         if phases.metadata {
-            let api = Arc::new(PoliteClient::new(self.api.clone(), self.api_delay));
-            let synced = start_day(db, options.from).and_then(|from| {
-                metadata::run(db, api, from, options.stop, &*self.clock, progress)
-            });
-            match synced {
-                Ok(r) => report.metadata = Some(r),
-                Err(e) => report.failures.push((Phase::Metadata, e.to_string())),
+            self.metadata_once(db, options, None, &mut report, progress);
+        } else if options.from.is_some() {
+            // Remembered for the next run that does sync.
+            if let Err(e) = start_day(db, options.from) {
+                report.set_failure(Phase::Metadata, Some(e.to_string()), progress);
             }
         }
         // Loaded once, when the index phase first runs; it runs before full
         // text (new abstracts are searchable within the hour, not after a
-        // full-text backlog of weeks) and again after it (the new full texts).
+        // full-text backlog of weeks) and after each slice of it.
         let mut embedder: Option<Box<dyn ChunkEmbedder>> = None;
         if phases.index {
-            self.index_once(db, &mut embedder, options.stop, &mut report, progress);
+            self.index_once(db, &mut embedder, true, options.stop, &mut report, progress);
         }
         if phases.fulltext {
-            match fulltext::run(
-                db,
-                FulltextSource::Medrxiv,
-                self.web.clone(),
-                self.web_delay,
-                &self.cache,
-                options.stop,
-                progress,
-            ) {
-                Ok(r) => report.fulltext = Some(r),
-                Err(e) => report.failures.push((Phase::Fulltext, e.to_string())),
-            }
-            if phases.index {
-                self.index_once(db, &mut embedder, options.stop, &mut report, progress);
+            // One client for every slice, so the spacing holds between them.
+            let web = Arc::new(PoliteClient::new(self.web.clone(), self.web_delay));
+            loop {
+                let mut more = false;
+                match fulltext::run(
+                    db,
+                    FulltextSource::Medrxiv,
+                    &web,
+                    &self.cache,
+                    Some(self.fulltext_slice),
+                    options.stop,
+                    progress,
+                ) {
+                    Ok(r) => {
+                        more = r.end == FulltextEnd::SliceOver;
+                        report
+                            .fulltext
+                            .get_or_insert_with(FulltextReport::default)
+                            .add(r);
+                    }
+                    Err(e) => report.failures.push((Phase::Fulltext, e.to_string())),
+                }
+                let today = (self.clock)().date_naive();
+                let new_day = today > day;
+                if more && new_day && phases.metadata {
+                    self.metadata_once(db, options, Some(day), &mut report, progress);
+                }
+                day = today;
+                if phases.index {
+                    // A paper that failed is tried again once a day and at the
+                    // end, not after every slice.
+                    let retry = new_day || !more;
+                    self.index_once(
+                        db,
+                        &mut embedder,
+                        retry,
+                        options.stop,
+                        &mut report,
+                        progress,
+                    );
+                }
+                if !more {
+                    break;
+                }
             }
         }
         self.stamp_if_complete(db, phases, &mut report);
         report
+    }
+
+    /// One medRxiv metadata run. `synced_on` is the day of this update's last
+    /// one: when that one reached its end without an error, only the days
+    /// since are asked for (bmlib offers every unsettled earlier day by
+    /// itself), else the whole range again (bmlib keeps no record of a day it
+    /// could not lock, so it would not offer that one).
+    fn metadata_once(
+        &self,
+        db: &mut dyn Db,
+        options: &UpdateOptions<'_>,
+        synced_on: Option<NaiveDate>,
+        report: &mut UpdateReport,
+        progress: &mut dyn FnMut(Progress),
+    ) {
+        let all_synced = report
+            .metadata
+            .as_ref()
+            .is_some_and(|m| !m.stopped && m.errors.is_empty())
+            && !report.failures.iter().any(|(p, _)| *p == Phase::Metadata);
+        let from = match synced_on {
+            Some(day) if all_synced => Ok(day),
+            _ => start_day(db, options.from),
+        };
+        let api = Arc::new(PoliteClient::new(self.api.clone(), self.api_delay));
+        let synced = from
+            .and_then(|from| metadata::run(db, api, from, options.stop, &*self.clock, progress));
+        match synced {
+            Ok(r) => {
+                // Only a run that reached its end asked for everything again.
+                if !r.stopped {
+                    report.set_failure(Phase::Metadata, None, progress);
+                }
+                report
+                    .metadata
+                    .get_or_insert_with(MetadataReport::default)
+                    .add_rerun(r);
+            }
+            Err(e) => report.set_failure(Phase::Metadata, Some(e.to_string()), progress),
+        }
     }
 
     /// A topic library's update: rounds newest first, the first of
@@ -476,15 +577,16 @@ impl Pipeline {
             // The round's abstracts become searchable before its full texts
             // (minutes at Europe PMC's pace) arrive.
             if phases.index {
-                self.index_once(db, &mut embedder, options.stop, report, progress);
+                self.index_once(db, &mut embedder, true, options.stop, report, progress);
             }
             if phases.fulltext {
+                let polite = PoliteClient::new(self.europepmc.clone(), self.europepmc_delay);
                 match fulltext::run(
                     db,
                     FulltextSource::EuropePmc,
-                    self.europepmc.clone(),
-                    self.europepmc_delay,
+                    &Arc::new(polite),
                     &self.cache,
+                    None,
                     options.stop,
                     progress,
                 ) {
@@ -497,7 +599,14 @@ impl Pipeline {
                         if no_network {
                             // Index what arrived, then stop: the next run carries on.
                             if phases.index {
-                                self.index_once(db, &mut embedder, options.stop, report, progress);
+                                self.index_once(
+                                    db,
+                                    &mut embedder,
+                                    true,
+                                    options.stop,
+                                    report,
+                                    progress,
+                                );
                             }
                             break;
                         }
@@ -509,7 +618,7 @@ impl Pipeline {
                 }
             }
             if phases.index {
-                self.index_once(db, &mut embedder, options.stop, report, progress);
+                self.index_once(db, &mut embedder, true, options.stop, report, progress);
             }
             end = match start.pred_opt() {
                 Some(day) => day,
@@ -518,24 +627,23 @@ impl Pipeline {
         }
     }
 
-    /// One index run, loading the embedder the first time (a failure to load
-    /// it, or an earlier index failure, skips the run).
+    /// One index run, loading the embedder first if no earlier run has. A
+    /// failure is tried again by the next run, as its cause may have passed
+    /// (`retry_failed`: see [`index::run`]).
     fn index_once(
         &self,
         db: &mut dyn Db,
         embedder: &mut Option<Box<dyn ChunkEmbedder>>,
+        retry_failed: bool,
         stop: &AtomicBool,
         report: &mut UpdateReport,
         progress: &mut dyn FnMut(Progress),
     ) {
-        if report.failures.iter().any(|(p, _)| *p == Phase::Index) {
-            return;
-        }
         if embedder.is_none() {
             match (self.embedder)() {
                 Ok(e) => *embedder = Some(e),
                 Err(e) => {
-                    report.failures.push((Phase::Index, e));
+                    report.set_failure(Phase::Index, Some(e), progress);
                     return;
                 }
             }
@@ -543,9 +651,26 @@ impl Pipeline {
         let Some(model) = embedder.as_mut() else {
             return;
         };
-        match index::run(db, &self.cache, model.as_mut(), stop, progress) {
-            Ok(r) => report.index.get_or_insert_with(IndexReport::default).add(r),
-            Err(e) => report.failures.push((Phase::Index, e.to_string())),
+        let index = report.index.take().unwrap_or_default();
+        let ran = index::run(
+            db,
+            &self.cache,
+            model.as_mut(),
+            &index.failed,
+            retry_failed,
+            stop,
+            progress,
+        );
+        let index = report.index.insert(index);
+        match ran {
+            Ok(r) => {
+                let (stopped, gave_up) = (r.stopped, r.gave_up.clone());
+                index.add(r);
+                if !stopped {
+                    report.set_failure(Phase::Index, gave_up, progress);
+                }
+            }
+            Err(e) => report.set_failure(Phase::Index, Some(e.to_string()), progress),
         }
     }
 

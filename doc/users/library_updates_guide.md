@@ -23,9 +23,9 @@ The day you give with `--from` is remembered: later updates, scheduled ones
 too, start from it. Give an earlier `--from` to widen the library.
 
 New papers become searchable by their title and abstract first, within the
-hour; full text fetched during an update is added to the search when the
-full-text downloads of that update end. Until then a paper stays
-searchable by its abstract (or its older version's full text).
+hour; full text fetched during an update is added to the search about every
+half hour while the downloads run. Until then a paper stays searchable by its
+abstract (or its older version's full text).
 
 You can stop an update at any time with Ctrl-C. It finishes the paper it is
 working on and stops. Running it again carries on where it left off: nothing
@@ -37,13 +37,14 @@ Only one update runs at a time. If another one is already running, for
 example a scheduled one, a second `bml library update` says so and stops
 (exit `4`).
 
-Exit codes, for scripts: `0` done, `1` something failed (the messages say
-what; running again retries it), `2` no library or database is set up yet
-(run `bml setup`), `4` stopped early (Ctrl-C, medRxiv asked us to slow
-down, or another update is running). `bml library update --if-older-than 7`
-does nothing (exit 0) if the library was brought fully up to date less than
-7 days ago; this is what a scheduled update runs. An update with `--skip`
-does not count as bringing it fully up to date.
+Exit codes, for scripts: `0` done, `1` something failed (the messages say what;
+running again retries it), `2` no library or database is set up yet (run
+`bml setup`), `4` stopped early (Ctrl-C, medRxiv asked us to slow down, or
+another update is running). `bml library update --if-older-than 7` does nothing
+(exit 0) if the library was brought fully up to date less than 7 days ago; this
+is what a scheduled update runs, so it also waits up to two minutes for a
+database that is still starting. An update with `--skip` does not count as
+bringing it fully up to date.
 
 ## Topic libraries (Europe PMC)
 
@@ -74,8 +75,10 @@ medRxiv limits how fast one computer may download from it. BMLibrarian waits
 safe. A paper costs one request when its JATS XML holds the article, two when
 the PDF is needed. That is at most about 2,880 papers a day. A weekly update
 (a few hundred new postings) takes a few hours, mostly waiting. Downloading
-the whole medRxiv backlog this way takes weeks. A faster bulk route through
-medRxiv's archive on Amazon S3, with your own AWS account, is planned.
+the whole medRxiv backlog this way takes weeks. While it runs, the full texts
+that have arrived become searchable about every half hour, and new papers are
+looked for once a day. A faster bulk route through medRxiv's archive on Amazon
+S3, with your own AWS account, is planned.
 
 If medRxiv answers "too many requests" anyway, the update stops fetching full
 text for an hour and tells you when it will resume. Paper details and the
@@ -135,7 +138,8 @@ Notes:
   the installed `bml`, not from a development build that may move. macOS:
   a `bml` on a mounted disk image is refused.
 - macOS also checks when you log in (and right after you schedule), and
-  runs a missed check when the Mac wakes from sleep.
+  runs a missed check when the Mac wakes from sleep. A scheduled update waits
+  up to two minutes for the database, which may still be starting at login.
 - On macOS, changing or removing the schedule stops a scheduled update that
   is running; the next check carries on where it left off.
 - On Linux the timer runs while you are logged in; a missed check runs at
