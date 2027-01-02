@@ -10,25 +10,28 @@ off new work. Longer-term structural items live in
 
 ## Recently landed (context)
 
-- **Full-text backlog in slices #430, Linux schedule undo #433**
-  (2027-01-01, branch `fix/430-433-backlog-slices-schedule-undo`). A medRxiv
-  update runs full text in 30-minute slices (`FULLTEXT_SLICE`), indexes after
-  each, and syncs the new days' metadata once the UTC date has changed, so a
-  backlog of weeks no longer holds up searchable full text or new papers.
+- **Full-text backlog in slices #430, Linux schedule undo #433** (PR #489,
+  2027-01-02, branch `fix/430-433-backlog-slices-schedule-undo`). A medRxiv
+  update runs full text in 30-minute slices (`FULLTEXT_SLICE`); after each it
+  syncs the new days' metadata, once the UTC date has changed, and indexes, so
+  a backlog of weeks no longer holds up searchable full text or new papers.
   Slices share one `PoliteClient` (the 30 s hold between them); a later run's
   day/paper errors replace the earlier ones, so what succeeded in the end
-  does not fail the update. A scheduled update (`--if-older-than`) waits up to
-  2 minutes for the database (macOS login race). Also: the index counts
+  does not fail the update. Indexing that gave up (or had no model) is tried
+  again after the next slice, and a phase failure is said at once, not only at
+  the end. A scheduled update (`--if-older-than`) waits up to 2 minutes for a
+  database that does not answer yet (macOS login race). Also: the index counts
   survive `MAX_FAILURES_IN_A_ROW`, a cache file that cannot be deleted stays
   queued, `--from` is remembered with `--skip metadata`, and the Linux
   schedule undo and `manual` remove a dangling `timers.target.wants` link.
   **Left on #430:** the PDF extraction deadline in the fetch phase (a bmlib
   change, Python and Rust) and no backoff after a metadata 429 (the next day's
-  run is the wait). **Limits:** once an index run has given up (3 new
-  failures in a row), the same update indexes nothing more. Verified: suite
-  5090 passed, 79 skipped; `cargo test -- --include-ignored` 387 passed with
-  pg_search, plus 27 for `bml-app`. Not run: a real backlog, a real login,
-  `systemd --user` (cross-target clippy for Linux and Windows only).
+  run is the wait). **Limits:** a paper that failed to index is tried again
+  once a day and at the end of the update, not after every slice. Verified:
+  suite 5090 passed, 79 skipped; `cargo test -- --include-ignored` 393 passed
+  with pg_search, plus 27 for `bml-app`; the Linux schedule against a fake
+  `systemctl` (`tests/schedule_linux.rs`, runs in CI only). Not run: a real backlog, a real login, a
+  real `systemd --user`.
 
 - **Login items from a disk image #467, `migrate` follow-ups #424** (PR #488,
   2026-12-26; details in git history). macOS: `login_program::check_stays`
@@ -212,7 +215,8 @@ off new work. Longer-term structural items live in
   leftover / not-reloaded error texts no longer say "start at login".
   `bml_library::testing` sits behind a `test-support` feature. Items 3, 4,
   5, 7 and 9 had already landed with #429. Review follow-ups: #433 (a
-  half-done `enable --now` symlink), Windows schedule log on #397.
+  half-done `enable --now` symlink, done with #489), Windows schedule log on
+  #397.
   Verified: `cargo test -- --include-ignored` 305 passed with pg_search;
   Linux and Windows clippy pass for `bml-pgserver` (cross-target checks,
   not run there).
@@ -436,7 +440,7 @@ have drifted since the 2026-07-19 review. Full details, including the
 ### Verify
 
 - **The full suite is green** since PR #336: `QT_QPA_PLATFORM=offscreen uv
-  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2027-01-01:
+  run python -m pytest tests/ -p no:cacheprovider --no-cov -q` on 2027-01-02:
   **5090 passed, 79 skipped** in about 3 min (hermetic since #334;
   add `--run-live` for the live tests, which read the configured database). Without
   `offscreen`, `test_annotation_widget.py::...::test_explanation_field_typing`
@@ -450,7 +454,7 @@ have drifted since the 2026-07-19 review. Full details, including the
   compare to your tree (normalize away line numbers).
 - Rust: `cd rust && cargo test`; with a real PG18 (and pg_search for the BM25
   branch) add `-- --include-ignored` (env vars in CLAUDE.md, memory
-  `reference-local-pg18-bindir`): 387 passed on 2027-01-01 with pg_search.
+  `reference-local-pg18-bindir`): 393 passed on 2027-01-02 with pg_search.
   The first build
   compiles llama.cpp and MuPDF (about 1.5 min on the owner's Mac).
 - `uv run python bmlibrarian_cli.py --quick` still runs end-to-end for a

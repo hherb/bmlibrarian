@@ -15,12 +15,14 @@ use bml_library::{
     try_lock_worker, updated_within, Phase, PhaseSet, Pipeline, UpdateOptions, UpdateReport,
 };
 use bml_pgserver::envfile::{read_conn_info, APP_ENV_FILE_NAME};
+use bml_pgserver::error::PgServerError;
 use bml_pgserver::init::connect;
 use bml_pgserver::schedule::{
     schedule_updates, unschedule_updates, update_log_path, DAILY_RUN_HOUR, WEEKLY_DAYS,
 };
 use chrono::NaiveDate;
 use clap::{Subcommand, ValueEnum};
+use postgres::error::SqlState;
 use postgres::Client;
 
 use crate::server::{say, EXIT_FAILED, EXIT_HEALTHY, EXIT_NOT_SET_UP};
@@ -180,20 +182,34 @@ fn schedule(when: ScheduleWhen, config_dir: &Path) -> Result<ExitCode, LibraryCl
     Ok(ExitCode::from(EXIT_HEALTHY))
 }
 
-/// Run `attempt` until it succeeds, pausing `pause` between tries; once `wait`
-/// has passed, its last error.
+/// How long `update` waits for the database: `--if-older-than` is what the
+/// schedulers pass; without it a person is told at once.
+fn connect_wait(if_older_than: Option<u32>) -> Duration {
+    if_older_than.map_or(Duration::ZERO, |_| SCHEDULED_CONNECT_WAIT)
+}
+
+/// Run `attempt` until it succeeds, pausing `pause` between tries; its last
+/// error once `wait` has passed or `may_pass` says that waiting is no use.
 fn try_for<T, E>(
     wait: Duration,
     pause: Duration,
     mut attempt: impl FnMut() -> Result<T, E>,
+    mut may_pass: impl FnMut(&E) -> bool,
 ) -> Result<T, E> {
     let started = Instant::now();
     loop {
         match attempt() {
-            Err(_) if started.elapsed() < wait => std::thread::sleep(pause),
+            Err(e) if started.elapsed() < wait && may_pass(&e) => std::thread::sleep(pause),
             result => return result,
         }
     }
+}
+
+/// Whether the server may only be starting: it did not answer, or said so
+/// itself. Any other answer (a wrong password, no such database) is final.
+fn may_be_starting(error: &PgServerError) -> bool {
+    matches!(error, PgServerError::Connect { source, .. }
+        if source.code().is_none_or(|code| *code == SqlState::CANNOT_CONNECT_NOW))
 }
 
 /// The library's database connection, or the exit code to return, after
@@ -202,13 +218,30 @@ pub(crate) fn database(
     config_dir: &Path,
     wait: Duration,
 ) -> Result<Result<Client, ExitCode>, LibraryCliError> {
-    let Some(info) = read_conn_info(&config_dir.join(APP_ENV_FILE_NAME))
-        .map_err(bml_pgserver::error::PgServerError::from)?
+    let Some(info) =
+        read_conn_info(&config_dir.join(APP_ENV_FILE_NAME)).map_err(PgServerError::from)?
     else {
         eprintln!("No database is set up yet. Run `bml setup` first.");
         return Ok(Err(ExitCode::from(EXIT_NOT_SET_UP)));
     };
-    match try_for(wait, CONNECT_RETRY_PAUSE, || connect(&info)) {
+    let mut told = false;
+    let connected = try_for(
+        wait,
+        CONNECT_RETRY_PAUSE,
+        || connect(&info),
+        |error| {
+            let starting = may_be_starting(error);
+            if starting && !told {
+                told = true;
+                say!(
+                    "The database does not answer yet; waiting up to {} seconds.",
+                    wait.as_secs()
+                );
+            }
+            starting
+        },
+    );
+    match connected {
         Ok(client) => Ok(Ok(client)),
         Err(e) => {
             eprintln!("error: {e}. Is the database running? Try `bml server start`.");
@@ -229,9 +262,7 @@ fn update(
         say!("An update is already running; this one stops (run it again later).");
         return Ok(ExitCode::from(EXIT_STOPPED_EARLY));
     };
-    // Only a scheduler passes --if-older-than; a person is told at once.
-    let wait = if_older_than.map_or(Duration::ZERO, |_| SCHEDULED_CONNECT_WAIT);
-    let mut db = match database(config_dir, wait)? {
+    let mut db = match database(config_dir, connect_wait(if_older_than))? {
         Ok(db) => db,
         Err(code) => return Ok(code),
     };
@@ -333,7 +364,7 @@ fn summarise(report: &UpdateReport) {
             i.chunks,
             if i.stopped { " (stopped)" } else { "" }
         );
-        for line in &i.failed {
+        for line in i.failed.values() {
             eprintln!("  {line} (tried again next time)");
         }
     }
@@ -405,7 +436,7 @@ fn status(library: &Library, config_dir: &Path) -> Result<ExitCode, LibraryCliEr
     }
     if s.pending_deletions > 0 {
         say!(
-            "{} old file(s) waiting to be deleted (the next update does it)",
+            "{} old file(s) waiting to be deleted (the next update tries again; check the documents folder if this stays)",
             s.pending_deletions
         );
     }
@@ -434,14 +465,34 @@ mod tests {
             }
         };
         let wait = Duration::from_secs(60);
-        assert_eq!(try_for(wait, Duration::ZERO, &mut up_at_the_third), Ok(3));
-        // No wait: one try.
-        let mut tries = 0;
-        let down = try_for(Duration::ZERO, Duration::ZERO, || {
-            tries += 1;
-            Err::<(), _>("refused")
-        });
-        assert_eq!((down, tries), (Err("refused"), 1));
+        assert_eq!(
+            try_for(wait, Duration::ZERO, &mut up_at_the_third, |_| true),
+            Ok(3)
+        );
+        // How often a database that stays down is tried.
+        let tries = |wait, may_pass: bool| {
+            let mut tries = 0;
+            let down = try_for(
+                wait,
+                Duration::from_millis(1),
+                || {
+                    tries += 1;
+                    Err::<(), _>("refused")
+                },
+                |_| may_pass,
+            );
+            assert_eq!(down, Err("refused"));
+            tries
+        };
+        assert_eq!(tries(Duration::ZERO, true), 1, "no wait");
+        assert_eq!(tries(wait, false), 1, "waiting is no use");
+        assert!(tries(Duration::from_millis(50), true) > 1, "but it ends");
+    }
+
+    #[test]
+    fn only_a_scheduled_update_waits_for_the_database() {
+        assert_eq!(connect_wait(None), Duration::ZERO);
+        assert_eq!(connect_wait(Some(7)), SCHEDULED_CONNECT_WAIT);
     }
 
     #[test]
@@ -485,7 +536,7 @@ mod tests {
         let both = UpdateReport {
             fulltext: Some(stopped()),
             index: Some(IndexReport {
-                failed: vec!["paper 1".into()],
+                failed: [(1, "paper 1".into())].into(),
                 ..IndexReport::default()
             }),
             ..UpdateReport::default()

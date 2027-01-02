@@ -164,8 +164,8 @@ pub fn windows_task_command(exe: &Path, config_dir: &Path, days: u32) -> String 
 /// # Errors
 ///
 /// `days` is 0, `exe` will not stay where it is ([`check_stays`]), or the
-/// scheduler refused the entry; a failed macOS re-schedule puts the old entry
-/// back.
+/// scheduler refused the entry; a failed re-schedule on macOS or Linux puts
+/// the old entry back.
 pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), PgServerError> {
     if days == 0 {
         return Err(PgServerError::Io(std::io::Error::other(
@@ -200,10 +200,11 @@ pub fn schedule_updates(exe: &Path, config_dir: &Path, days: u32) -> Result<(), 
         let (old_service, old_timer) = (read_previous(&service)?, read_previous(&timer)?);
         // The writes are undone too: a failed timer write must not leave the
         // service file replaced. So is a link `enable` made before the start
-        // failed; one that was there before stays.
+        // failed; one that had a timer before stays.
         let link = unit_dir.join(TIMER_WANTS_DIR).join(UPDATE_TIMER_NAME);
+        let was_enabled = old_timer.is_some() && link.symlink_metadata().is_ok();
         let mut undo = vec![(&*service, old_service), (&*timer, old_timer)];
-        if link.symlink_metadata().is_err() {
+        if !was_enabled {
             undo.push((&*link, None));
         }
         let mut reloaded = false;

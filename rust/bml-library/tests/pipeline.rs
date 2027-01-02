@@ -1065,7 +1065,149 @@ fn a_new_days_papers_are_fetched_while_a_backlog_runs() {
         !report.failed() && !report.stopped_early(),
         "the day that failed first was fetched since: {report:?}"
     );
+    let asked = api.seen().lock().unwrap().clone();
+    assert!(asked.contains(&details_url("2024-01-18")), "{asked:?}");
     assert!(bml_library::updated_within(&mut db, 1).unwrap());
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_metadata_429_is_made_up_for_the_next_day() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    paper(&mut db, &[1]);
+    let second = second_in_the_backlog(&mut db);
+    let web = FakeHttp::new()
+        .route(&jats_url(1), 200, JATS)
+        .route(second, 200, JATS);
+    // Two windows; the first one's first day is refused, so the second
+    // window is never asked for (and bmlib has no record of its days).
+    let from = NaiveDate::from_ymd_opt(2023, 12, 13).unwrap();
+    let api = FakeHttp::new().route(&details_url("2023-12-13"), 429, "");
+    let mut p = pipeline(tmp.path(), &api, &web, "sha");
+    p.fulltext_slice = Duration::ZERO;
+    let next_day = Arc::new(AtomicBool::new(false));
+    let passed = next_day.clone();
+    p.clock = Box::new(move || {
+        instant(if passed.load(std::sync::atomic::Ordering::Relaxed) {
+            "2024-01-18T13:00:00Z"
+        } else {
+            "2024-01-17T13:00:00Z"
+        })
+    });
+    let stop = AtomicBool::new(false);
+    let options = UpdateOptions {
+        from: Some(from),
+        phases: PhaseSet::all(),
+        stop: &stop,
+    };
+    let report = p.update(&mut db, &options, &mut |progress| {
+        if progress.phase == Phase::Fulltext {
+            for day in from.iter_days().take(37) {
+                api.set(&details_url(&day.to_string()), 200, details_page(&[]));
+            }
+            next_day.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert!(!report.failed() && !report.stopped_early(), "{report:?}");
+    let seen = api.seen().lock().unwrap().clone();
+    for day in from.iter_days().take(37) {
+        assert!(
+            seen.contains(&details_url(&day.to_string())),
+            "{day} never asked"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn indexing_that_gave_up_is_tried_again_after_the_next_slice() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    // The model fails for a while: the first run gives up at once.
+    for i in 0..bml_library::index::MAX_FAILURES_IN_A_ROW {
+        other_paper(&mut db, &format!("10.1101/p{i}"), "Fine");
+    }
+    paper(&mut db, &[1]);
+    let second = second_in_the_backlog(&mut db);
+    let web = FakeHttp::new()
+        .route(&jats_url(1), 200, JATS)
+        .route(second, 200, JATS);
+    /// Fails while the flag is set.
+    struct Flaky(StubEmbedder, Arc<AtomicBool>);
+    impl ChunkEmbedder for Flaky {
+        fn model_sha256(&self) -> &str {
+            self.0.model_sha256()
+        }
+        fn embed(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("out of memory".into());
+            }
+            self.0.embed(texts)
+        }
+    }
+    let broken = Arc::new(AtomicBool::new(true));
+    let mut p = pipeline(tmp.path(), &FakeHttp::new(), &web, "sha");
+    let flag = broken.clone();
+    p.embedder = Box::new(move || Ok(Box::new(Flaky(stub("sha", None), flag.clone()))));
+    p.fulltext_slice = Duration::ZERO;
+    let stop = AtomicBool::new(false);
+    let options = UpdateOptions {
+        from: None,
+        phases: PhaseSet::all().without(Phase::Metadata),
+        stop: &stop,
+    };
+    let mut lines = Vec::new();
+    let report = p.update(&mut db, &options, &mut |progress| {
+        if progress.phase == Phase::Fulltext {
+            broken.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        lines.push(progress.message);
+    });
+    let said = lines.iter().position(|l| l.contains("indexing stopped"));
+    let fetched = lines.iter().position(|l| l.contains("JATS full text"));
+    assert!(said.is_some() && said < fetched, "said at once: {lines:?}");
+    assert!(!report.failed(), "it recovered: {report:?}");
+    let left = "SELECT count(*) FROM publications p WHERE NOT EXISTS \
+                (SELECT 1 FROM chunks c WHERE c.publication_id = p.id)";
+    assert_eq!(scalar_i64(&mut db, left), 0);
+}
+
+#[test]
+#[ignore = "needs BML_TEST_PG_BINDIR"]
+fn a_paper_that_failed_is_not_tried_after_every_slice() {
+    let _g = common::serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_s, mut db)) = server(tmp.path()) else {
+        return;
+    };
+    other_paper(&mut db, "10.1101/bad", "poison");
+    paper(&mut db, &[1]);
+    let second = second_in_the_backlog(&mut db);
+    let web = FakeHttp::new()
+        .route(&jats_url(1), 200, JATS)
+        .route(second, 200, JATS);
+    let mut p = pipeline(tmp.path(), &FakeHttp::new(), &web, "sha");
+    p.embedder = Box::new(|| Ok(Box::new(stub("sha", Some("poison")))));
+    p.fulltext_slice = Duration::ZERO; // two slices, then the last run
+    let stop = AtomicBool::new(false);
+    let options = UpdateOptions {
+        from: None,
+        phases: PhaseSet::all().without(Phase::Metadata),
+        stop: &stop,
+    };
+    let mut tries = 0;
+    let report = p.update(&mut db, &options, &mut |progress| {
+        tries += usize::from(progress.message.contains("could not be indexed"));
+    });
+    assert_eq!(tries, 2, "in the first run and the last");
+    assert_eq!(report.index.unwrap().failed.len(), 1, "still reported");
 }
 
 /// A second paper (another DOI) with `title`; returns its id.

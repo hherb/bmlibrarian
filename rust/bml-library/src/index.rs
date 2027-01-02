@@ -7,6 +7,7 @@
 //! the one its full-text form implies. A new full text or version sets the
 //! row `pending` (full-text phase), so its text hash need not be compared.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -131,17 +132,18 @@ pub struct IndexReport {
     pub chunks: u64,
     /// `stop` was set before every paper was indexed.
     pub stopped: bool,
-    /// Papers that could not be indexed this run, one line each (they stay
-    /// due and are tried again next run).
-    pub failed: Vec<String>,
+    /// Papers that could not be indexed, one line each by publication id
+    /// (they stay due and are tried again).
+    pub failed: BTreeMap<i64, String>,
     /// Why the phase stopped after [`MAX_FAILURES_IN_A_ROW`], if it did.
     pub gave_up: Option<String>,
 }
 
 impl IndexReport {
     /// Add a later index run of the same update: the counts add up. A run
-    /// that reached its end tried every paper still due, so its failures
-    /// replace the earlier ones; one that did not adds its own.
+    /// that reached its end names every paper that still fails (also those it
+    /// passed over), so its failures replace the earlier ones; one that did
+    /// not adds its own.
     pub fn add(&mut self, other: IndexReport) {
         self.indexed += other.indexed;
         self.fulltext += other.fulltext;
@@ -150,13 +152,11 @@ impl IndexReport {
         if !other.stopped && other.gave_up.is_none() {
             self.failed.clear();
         }
-        for line in other.failed {
-            if !self.failed.contains(&line) {
-                self.failed.push(line);
-            }
-        }
+        self.failed.extend(other.failed);
         self.stopped |= other.stopped;
-        self.gave_up = other.gave_up.or(self.gave_up.take());
+        if !other.stopped {
+            self.gave_up = other.gave_up;
+        }
     }
 }
 
@@ -559,9 +559,10 @@ fn index_paper(
 }
 
 /// Run the index phase (see the module docs). `failed_before` holds the
-/// failures of this update's earlier runs: those papers are tried again, but
-/// say nothing new about the model or the database, so they do not count
-/// towards [`MAX_FAILURES_IN_A_ROW`].
+/// failures of this update's earlier runs. Those papers are passed over
+/// unless `retry_failed` (one may cost [`PDF_READ_DEADLINE`] each time);
+/// tried again, they say nothing new about the model or the database, so they
+/// do not count towards [`MAX_FAILURES_IN_A_ROW`].
 ///
 /// # Errors
 ///
@@ -572,7 +573,8 @@ pub fn run(
     db: &mut dyn Db,
     cache: &FullTextCache,
     embedder: &mut dyn ChunkEmbedder,
-    failed_before: &[String],
+    failed_before: &BTreeMap<i64, String>,
+    retry_failed: bool,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<IndexReport, PipelineError> {
@@ -585,6 +587,11 @@ pub fn run(
         if stop.load(Ordering::Relaxed) {
             report.stopped = true;
             break;
+        }
+        let earlier = failed_before.get(&due.id);
+        if let (Some(line), false) = (earlier, retry_failed) {
+            report.failed.insert(due.id, line.clone());
+            continue;
         }
         match index_paper(db, cache, embedder, &due) {
             Ok((chunks, fulltext, unreadable)) => {
@@ -607,14 +614,14 @@ pub fn run(
             }
             Err(error) => {
                 let line = format!("paper {} could not be indexed: {error}", due.id);
-                if !failed_before.contains(&line) {
+                if earlier.is_none() {
                     in_a_row += 1;
                 }
                 progress(Progress {
                     phase: Phase::Index,
                     message: line.clone(),
                 });
-                report.failed.push(line);
+                report.failed.insert(due.id, line);
                 if in_a_row >= MAX_FAILURES_IN_A_ROW {
                     report.gave_up = Some(format!(
                         "{in_a_row} papers in a row could not be indexed, so indexing stopped; \
@@ -666,20 +673,25 @@ mod tests {
 
     #[test]
     fn a_later_run_that_reached_its_end_replaces_the_failures() {
-        let run = |failed: &[&str], stopped| IndexReport {
+        let run = |failed: &[i64], gave_up: Option<&str>, stopped| IndexReport {
             indexed: 1,
-            failed: failed.iter().map(|f| (*f).to_string()).collect(),
+            failed: failed.iter().map(|id| (*id, "why".into())).collect(),
+            gave_up: gave_up.map(Into::into),
             stopped,
             ..IndexReport::default()
         };
-        let mut report = run(&["paper 1", "paper 2"], false);
-        report.add(run(&["paper 2"], false));
-        assert_eq!(report.failed, ["paper 2"], "paper 1 was indexed since");
-        report.add(run(&["paper 2", "paper 3"], true));
-        assert_eq!(report.failed, ["paper 2", "paper 3"], "named once each");
-        report.add(run(&[], true));
-        assert_eq!(report.failed.len(), 2, "a stopped run clears nothing");
-        assert_eq!((report.indexed, report.stopped), (4, true));
+        let failed = |report: &IndexReport| report.failed.keys().copied().collect::<Vec<_>>();
+        let mut report = run(&[1, 2], None, false);
+        report.add(run(&[2], None, false));
+        assert_eq!(failed(&report), [2], "paper 1 was indexed since");
+        report.add(run(&[3], Some("3 in a row"), false));
+        assert_eq!(failed(&report), [2, 3], "a run that gave up clears nothing");
+        report.add(run(&[], None, true));
+        assert_eq!(failed(&report), [2, 3], "nor does a stopped one");
+        assert!(report.gave_up.is_some() && report.stopped);
+        report.add(run(&[3], None, false));
+        assert_eq!((failed(&report), report.gave_up), (vec![3], None));
+        assert_eq!(report.indexed, 5);
     }
 
     #[test]

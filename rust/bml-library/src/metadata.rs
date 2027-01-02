@@ -151,7 +151,7 @@ pub fn run_window(
         progress(Progress {
             phase: Phase::Metadata,
             message: format!(
-                "{} asked us to slow down at {from} to {to}; the metadata carries on next run",
+                "{} asked us to slow down at {from} to {to}; the metadata carries on later",
                 source.name()
             ),
         });
@@ -159,11 +159,16 @@ pub fn run_window(
         report.rate_limited = true;
         return Ok(report);
     }
-    if synced.days_processed > 0 {
+    if synced.days_processed > 0 || !synced.errors.is_empty() {
+        // Said now: the report comes at the end, which may be weeks away, and
+        // leaves out a day fetched since.
+        let problems = synced.errors.first().map_or(String::new(), |first| {
+            format!("; {} problem(s), the first: {first}", synced.errors.len())
+        });
         progress(Progress {
             phase: Phase::Metadata,
             message: format!(
-                "{from} to {to}: {} day(s), {} new, {} updated",
+                "{from} to {to}: {} day(s), {} new, {} updated{problems}",
                 synced.days_processed, synced.records_added, synced.records_merged
             ),
         });
@@ -174,4 +179,28 @@ pub fn run_window(
     report.failed = synced.records_failed;
     report.errors = synced.errors;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rerun_replaces_the_errors_only_when_it_asked_for_everything() {
+        let run = |errors: &[&str], stopped| MetadataReport {
+            days: 1,
+            errors: errors.iter().map(|e| (*e).to_string()).collect(),
+            stopped,
+            rate_limited: stopped,
+            ..MetadataReport::default()
+        };
+        let mut report = run(&["day 1"], false);
+        report.add_rerun(run(&[], true));
+        assert_eq!(report.errors, ["day 1"], "a stopped run clears nothing");
+        assert!(report.stopped && report.rate_limited);
+        report.add_rerun(run(&["day 2"], false));
+        assert_eq!(report.errors, ["day 2"]);
+        assert!(!report.stopped && !report.rate_limited);
+        assert_eq!(report.days, 3);
+    }
 }

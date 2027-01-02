@@ -258,7 +258,8 @@ pub enum FulltextEnd {
     Stopped,
     /// The slice given to [`run`] is over; papers may still be due. A medRxiv
     /// update indexes what arrived and runs the next slice, so its own report
-    /// never ends this way.
+    /// ends this way only when that next slice failed
+    /// ([`crate::UpdateReport::failures`]).
     SliceOver,
     /// medRxiv answered 429; the phase is skipped until the time given.
     RateLimited {
@@ -285,7 +286,8 @@ pub struct FulltextReport {
     pub lasting: u64,
     /// Papers left abstract-only by a passing failure.
     pub passing: u64,
-    /// Old cache entries a crash left queued for deletion, deleted first.
+    /// Old cache entries an earlier run left queued for deletion (a crash, or
+    /// a file that could not be deleted then), deleted first.
     pub old_files_removed: u64,
     /// How the phase ended.
     pub end: FulltextEnd,
