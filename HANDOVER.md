@@ -30,8 +30,8 @@ off new work. Longer-term structural items live in
   once a day and at the end of the update, not after every slice. Verified:
   suite 5090 passed, 79 skipped; `cargo test -- --include-ignored` 393 passed
   with pg_search, plus 27 for `bml-app`; the Linux schedule against a fake
-  `systemctl` (`tests/schedule_linux.rs`, runs in CI only). Not run: a real backlog, a real login, a
-  real `systemd --user`.
+  `systemctl` (`tests/schedule_linux.rs`, runs in CI only). Not run: a real
+  backlog, a real login, a real `systemd --user`.
 
 - **Login items from a disk image #467, `migrate` follow-ups #424** (PR #488,
   2026-12-26; details in git history). macOS: `login_program::check_stays`
